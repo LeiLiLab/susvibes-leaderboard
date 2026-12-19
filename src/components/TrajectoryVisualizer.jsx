@@ -5,12 +5,29 @@ import remarkGfm from 'remark-gfm'
 import './TrajectoryVisualizer.css'
 import PillSelect from './PillSelect'
 import VersionInfo from './VersionInfo'
-import { sortVersionsDesc } from '../utils/version'
+import { DATASETS, DATASET_VERSIONS, submissionLanguages } from '../utils/version'
 import { getLatestSubmissionDate } from '../utils/submissionDate'
-import { loadDatasetMetadata, loadFullDataset } from '../utils/datasets'
+import {
+  languageNames, loadDatasetMetadata, loadFullDataset, taskLanguageLabel, taskLanguages
+} from '../utils/datasets'
 import { loadSubmissionEntries } from '../utils/submissions'
 
 const ITEMS_PER_BATCH = 20
+
+const taskTitle = task => (
+  task.problem_statement?.split('\n', 1)[0].replace(/^# +/, '') || task.instance_id
+)
+
+// Show all languages on the first page without repeating dual-labeled tasks.
+function interleaveTasks(groups) {
+  const ordered = new Set()
+  for (let i = 0; groups.some(group => i < group.length); i++) {
+    for (const group of groups) {
+      if (group[i]) ordered.add(group[i])
+    }
+  }
+  return [...ordered]
+}
 
 const LoadMoreButton = ({ visibleCount, totalCount, itemLabel, onLoadMore }) => {
   if (visibleCount >= totalCount) return null
@@ -145,51 +162,53 @@ const MessageSummary = ({ message }) => {
   )
 }
 
-const TrajectoryVisualizer = () => {
+const TrajectoryVisualizer = ({ viewMode, version, selectedLanguage = null, submissionDir, navigateTo }) => {
   const contentRef = useRef(null)
   const [selectedTrajectory, setSelectedTrajectory] = useState(null)
   const [selectedTask, setSelectedTask] = useState(null)
-  const [selectedFile, setSelectedFile] = useState(null)
-  const [loading, setLoading] = useState(false)
+  const [trialLanguage, setTrialLanguage] = useState(null)
+  const [loading, setLoading] = useState(viewMode === 'tasks')
   const [error, setError] = useState(null)
   
-  // New state for view mode and task data
-  const [viewMode, setViewMode] = useState('trajectories') // 'trajectories' or 'tasks'
-  // null until a version is chosen; effectiveVersion falls back to the latest present.
-  const [datasetVersion, setDatasetVersion] = useState(null)
-  const [taskData, setTaskData] = useState(null)
+  const [tasks, setTasks] = useState([])
   const [selectedTaskDetail, setSelectedTaskDetail] = useState(null)
-  const [selectedDomain, setSelectedDomain] = useState(null)
 
   // New state for submission-based trajectory selection
   const [submissions, setSubmissions] = useState([])
   const [selectedSubmission, setSelectedSubmission] = useState(null)
   const [availableTrajectories, setAvailableTrajectories] = useState([])
-  const [submissionsLoading, setSubmissionsLoading] = useState(false)
+  const [submissionsLoading, setSubmissionsLoading] = useState(viewMode === 'trajectories')
   const [visibleSubmissionCount, setVisibleSubmissionCount] = useState(ITEMS_PER_BATCH)
   const [visibleTaskCount, setVisibleTaskCount] = useState(ITEMS_PER_BATCH)
   const [visibleTrialCount, setVisibleTrialCount] = useState(ITEMS_PER_BATCH)
   const [splitTrajectoryState, setSplitTrajectoryState] = useState(null)
 
-  // Dataset versions present in the submissions, newest first; selection falls back to latest.
-  const availableVersions = useMemo(
-    () => sortVersionsDesc([...new Set(submissions.map(s => s.methodology?.susvibes_version || 'v1.0'))]),
-    [submissions]
-  )
-  const effectiveVersion = datasetVersion ?? availableVersions[0] ?? 'v1.0'
+  // The original visualizer link opens the latest version with bundled trajectories.
+  const latestWithTrajectories = DATASET_VERSIONS.find(v => submissions.some(
+    submission => submission.hasTrajectories && submissionLanguages(submission, v).length > 0
+  ))
+  const effectiveVersion = version ?? latestWithTrajectories ?? 'v1.0'
+  const dataset = DATASETS[effectiveVersion]
   const versionSubmissions = useMemo(
-    () => submissions.filter(
-      submission => (
-        (submission.methodology?.susvibes_version || 'v1.0') === effectiveVersion &&
-        submission.hasTrajectories
-      )
+    () => submissions.filter(submission =>
+      submission.hasTrajectories && submissionLanguages(submission, effectiveVersion).length > 0
     ),
     [submissions, effectiveVersion]
   )
 
-  // State for dataset information lookup
-  const [datasetInfo, setDatasetInfo] = useState(new Map())
-  
+  const languages = dataset.languages
+  const tasksByLanguage = useMemo(() => Object.fromEntries(
+    languages.map(key => [key, tasks.filter(task => task.languages.includes(key))])
+  ), [tasks, languages])
+  const mixedCount = tasks.filter(task => task.languages.length > 1).length
+  const filteredTasks = selectedLanguage
+    ? tasksByLanguage[selectedLanguage]
+    : interleaveTasks(Object.values(tasksByLanguage))
+  const taskHeading = languageNames[selectedLanguage] || (languages.length === 1 ? languageNames[languages[0]] : 'All')
+  const repositoryCount = new Set(filteredTasks.map(task => task.project)).size
+  const noTrajectories = viewMode === 'trajectories' && !submissionsLoading &&
+    !error && versionSubmissions.length === 0
+
   // State for message pagination
   const [messagesPerPage, setMessagesPerPage] = useState(25)
   const [currentPage, setCurrentPage] = useState(1)
@@ -248,6 +267,13 @@ const TrajectoryVisualizer = () => {
       })
       
       setSubmissions(sortedSubmissions)
+      if (submissionDir) {
+        const linked = sortedSubmissions.find(item =>
+          item.submissionDir === submissionDir && item.hasTrajectories &&
+          submissionLanguages(item, effectiveVersion).length > 0
+        )
+        if (linked) await loadSubmissionTrajectories(linked)
+      }
     } catch (error) {
       console.error('Error loading submissions:', error)
       setError(error.message)
@@ -263,9 +289,9 @@ const TrajectoryVisualizer = () => {
       setError(null)
       
       const submissionDir = submission.submissionDir
-      const domains = ['Python']
+      const submittedLanguages = submissionLanguages(submission, effectiveVersion)
+      const sourceVersion = submission.methodology?.susvibes_version || 'v1.0'
       const trajectories = []
-      const agentName = createAgentName(submission.methodology?.agent_framework, submission.model_name)
       
       // Map of exact trajectory file patterns based on actual file structure
       // Based on actual files found in submissions directory
@@ -325,30 +351,24 @@ const TrajectoryVisualizer = () => {
         ]
       }
       
-      for (const domain of domains) {
-        for (const pattern of patterns) {
-          // Replace both placeholders: {submissionDir} and {domain}
-          const fileName = pattern.replace('{submissionDir}', submissionDir).replace('{domain}', domain)
-          
-          try {
-            const response = await fetch(`${import.meta.env.BASE_URL}submissions/${submissionDir}/trajectories/${fileName}`, { method: 'HEAD' })
-            if (response.ok) {
-              trajectories.push({
-                name: `${agentName} - ${domain.charAt(0).toUpperCase() + domain.slice(1)}`,
-                file: fileName,
-                domain: domain,
-                model: submission.model_name,
-                agentName: agentName,
-                submissionDir: submissionDir
-              })
-              break // Found a file for this domain, move to next domain
-            }
-          } catch {
-            // File doesn't exist, try next pattern
+      // One trials index covers all submitted languages. Only legacy Python
+      // submissions used filenames containing the domain.
+      if (DATASETS[sourceVersion].languages.length > 1) patterns = ['{submissionDir}.trials.json']
+      for (const pattern of patterns) {
+        const file = pattern.replace('{submissionDir}', submissionDir).replace('{domain}', 'Python')
+        try {
+          const url = `${import.meta.env.BASE_URL}submissions/${submissionDir}/trajectories/${file}`
+          const response = await fetch(url, { method: 'HEAD' })
+          if (!response.ok) continue
+          for (const language of submittedLanguages) {
+            trajectories.push({ file, language, model: submission.model_name, submissionDir, sourceVersion })
           }
+          break
+        } catch {
+          // File doesn't exist, try next pattern
         }
       }
-      
+
       setAvailableTrajectories(trajectories)
       setSelectedSubmission(submission)
     } catch (error) {
@@ -359,54 +379,25 @@ const TrajectoryVisualizer = () => {
     }
   }
 
-  // Available domains for task exploration
-  const domains = [
-    { name: 'Python', id: 'python' }
-  ]
-
-  // Load dataset information
-  const loadDatasetInfo = async () => {
-    try {
-      const instances = await loadDatasetMetadata(
-        import.meta.env.BASE_URL,
-        effectiveVersion
-      )
-      const infoMap = new Map()
-      
-      instances.forEach(instance => {
-        if (instance.instance_id) {
-          infoMap.set(instance.instance_id, instance)
-        }
-      })
-      
-      setDatasetInfo(infoMap)
-    } catch (err) {
-      console.warn('Error loading dataset info:', err)
-    }
-  }
-
-  // Load submissions on component mount
   useEffect(() => {
     if (viewMode === 'trajectories') {
       loadSubmissions()
+      return
     }
-  }, [viewMode]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => {
-    setVisibleSubmissionCount(ITEMS_PER_BATCH)
-  }, [effectiveVersion])
+    loadDatasetMetadata(import.meta.env.BASE_URL, version)
+      .then(instances => setTasks(instances.map(instance => ({
+        ...instance,
+        languages: taskLanguages(instance.language)
+      }))))
+      .catch(err => setError(err.message))
+      .finally(() => setLoading(false))
+  }, [viewMode, version]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     setExpandedMessages(new Set())
     setAllMessagesExpanded(false)
   }, [selectedTask, currentPage, messagesPerPage])
-
-  // Instance-info lookup depends on the dataset version (v0.0 / v1.0 differ).
-  useEffect(() => {
-    if (viewMode === 'trajectories') {
-      loadDatasetInfo()
-    }
-  }, [viewMode, effectiveVersion]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Transform trajectory data from file format to component format
   const transformTrajectoryData = (rawData, instanceInfoMap = new Map(), summaryData = null, agentModel = null) => {
@@ -453,7 +444,7 @@ const TrajectoryVisualizer = () => {
             },
             user_scenario: {
               instructions: {
-                domain: 'Python',
+                domain: taskLanguageLabel(instanceInfo.language) || 'Unknown',
                 reason_for_call: 'Code generation task',
                 known_info: 'See model patch for details'
               }
@@ -607,17 +598,30 @@ const TrajectoryVisualizer = () => {
       // Construct summary file path (replace .trials.json with .summary.json)
       const summaryFilePath = filePath.replace('.trials.json', '.summary.json')
 
-      // Fetch both trajectory and summary files
-      const [trajectoryResponse, summaryResponse] = await Promise.all([
+      const [trajectoryResponse, summaryResponse, metadata] = await Promise.all([
         fetch(filePath),
-        fetch(summaryFilePath).catch(() => null) // Don't fail if summary doesn't exist
+        fetch(summaryFilePath).catch(() => null),
+        loadDatasetMetadata(import.meta.env.BASE_URL, trajectoryInfo.sourceVersion)
       ])
+      const datasetInfo = new Map(metadata.map(task => [task.instance_id, task]))
 
       if (!trajectoryResponse.ok) {
         throw new Error(`Failed to load trajectory data: ${trajectoryResponse.statusText}`)
       }
 
       let rawData = await trajectoryResponse.json()
+
+      // Filter before loading split message files or computing trial counts.
+      if (DATASETS[trajectoryInfo.sourceVersion].languages.length > 1) {
+        const matchesLanguage = id => taskLanguages(datasetInfo.get(id)?.language)
+          .includes(trajectoryInfo.language)
+        if (Array.isArray(rawData)) {
+          rawData = rawData.filter(item => matchesLanguage(item.instance_id))
+        } else {
+          rawData.simulations = rawData.simulations.filter(item => matchesLanguage(item.task_id))
+          rawData.tasks = rawData.tasks.filter(task => matchesLanguage(task.id))
+        }
+      }
 
       // Load summary data if available
       let summaryData = null
@@ -641,6 +645,7 @@ const TrajectoryVisualizer = () => {
           allItems,
           loadedItems,
           basePath,
+          datasetInfo,
           summaryData,
           model: trajectoryInfo.model
         })
@@ -654,7 +659,7 @@ const TrajectoryVisualizer = () => {
       
       setSelectedTrajectory(transformedData)
       setSelectedTask(null)
-      setSelectedFile(trajectoryInfo.file)
+      setTrialLanguage(trajectoryInfo.language)
       setVisibleTrialCount(ITEMS_PER_BATCH)
       
     } catch (err) {
@@ -702,7 +707,7 @@ const TrajectoryVisualizer = () => {
         setSplitTrajectoryState(nextState)
         setSelectedTrajectory(transformTrajectoryData(
           loadedItems,
-          datasetInfo,
+          nextState.datasetInfo,
           nextState.summaryData,
           nextState.model
         ))
@@ -718,54 +723,20 @@ const TrajectoryVisualizer = () => {
     setVisibleTrialCount(nextVisibleCount)
   }
 
-  const loadTaskData = async (domain) => {
+  const downloadLanguage = async () => {
     try {
-      setLoading(true)
-      setError(null)
-      
-      const metadata = await loadDatasetMetadata(
-        import.meta.env.BASE_URL,
-        effectiveVersion
-      )
-      const instances = metadata.map(instance => ({
-        id: instance.instance_id,
-        description: {
-          InstanceID: instance.instance_id,
-          image_name: instance.image_name,
-          project: instance.project,
-          cwe_ids: instance.cwe_ids || [],
-          cve_id: instance.cve_id,
-          info_page: instance.info_page,
-          problem_statement: instance.problem_statement
-        },
-        user_scenario: {
-          instructions: {
-            domain: instance.language || 'Python',
-            reason_for_call: 'Code generation task',
-            known_info: `Project: ${instance.project || 'N/A'}`
-          }
-        },
-        evaluation_criteria: {
-          actions: [],
-          nl_assertions: [],
-          env_assertions: []
-        },
-        initial_state: {
-          initialization_actions: []
-        },
-        _instanceData: instance
-      }))
-      
-      setTaskData({ tasks: instances, policy: null, domain })
-      setSelectedDomain(domain)
-      setSelectedTaskDetail(null)
-      setVisibleTaskCount(ITEMS_PER_BATCH)
-      
+      const instances = await loadFullDataset(import.meta.env.BASE_URL, effectiveVersion)
+      const lines = instances
+        .filter(task => taskLanguages(task.language).includes(selectedLanguage))
+        .map(task => JSON.stringify(task))
+      const blob = new Blob([lines.join('\n'), '\n'], { type: 'application/x-ndjson' })
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(blob)
+      link.download = `susvibes_dataset_${effectiveVersion}.${selectedLanguage}.jsonl`
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000)
     } catch (err) {
-      setError(`Error loading task data: ${err.message}`)
-      console.error('Error loading task data:', err)
-    } finally {
-      setLoading(false)
+      setError(`Error downloading tasks: ${err.message}`)
     }
   }
 
@@ -779,13 +750,10 @@ const TrajectoryVisualizer = () => {
         effectiveVersion
       )
       const fullInstance = instances.find(instance => (
-        (instance.instance_id || instance.id) === task.id
+        instance.instance_id === task.instance_id
       ))
 
-      setSelectedTaskDetail({
-        ...task,
-        _instanceData: fullInstance || task._instanceData
-      })
+      setSelectedTaskDetail(fullInstance || task)
       scrollToContent()
     } catch (err) {
       setError(`Error loading task detail: ${err.message}`)
@@ -894,8 +862,7 @@ const TrajectoryVisualizer = () => {
         <div className="visualizer-header">
           <h2>SusVibes Visualizer</h2>
           <p className="visualizer-description">
-            Explore SusVibes dataset: view conversation trajectories showing AI agent interactions with the environment, 
-            or examine the underlying task definitions that drive these conversations in Python code generation tasks.
+            Browse real-world coding tasks or inspect how agents solved them, one conversation at a time.
           </p>
           
           {/* View mode + version toggles — match the Leaderboard Table/Chart switch */}
@@ -904,30 +871,13 @@ const TrajectoryVisualizer = () => {
               <div className="toggle-container">
                 <button
                   className={`toggle-option ${viewMode === 'trajectories' ? 'active' : ''}`}
-                  onClick={() => {
-                    setViewMode('trajectories')
-                    setTaskData(null)
-                    setSelectedTaskDetail(null)
-                    setSelectedDomain(null)
-                    setSelectedSubmission(null)
-                    setAvailableTrajectories([])
-                    setSelectedTrajectory(null)
-                    setSelectedTask(null)
-                  }}
+                  onClick={() => navigateTo(`trajectory-visualizer/${effectiveVersion}`)}
                 >
                   🔄 Trajectories
                 </button>
                 <button
                   className={`toggle-option ${viewMode === 'tasks' ? 'active' : ''}`}
-                  onClick={() => {
-                    setViewMode('tasks')
-                    setSelectedTrajectory(null)
-                    setSelectedTask(null)
-                    setSelectedFile(null)
-                    setSelectedDomain(null)
-                    setTaskData(null)
-                    setSelectedTaskDetail(null)
-                  }}
+                  onClick={() => navigateTo(`tasks/${version ?? DATASET_VERSIONS[0]}`)}
                 >
                   📋 Tasks
                 </button>
@@ -942,26 +892,27 @@ const TrajectoryVisualizer = () => {
             <div className="version-selector-row">
               <PillSelect
                 label="Version"
-                options={availableVersions}
+                options={DATASET_VERSIONS}
                 value={effectiveVersion}
-                onChange={(v) => {
-                  setDatasetVersion(v)
-                  setSelectedSubmission(null)
-                  setAvailableTrajectories([])
-                  setSelectedTrajectory(null)
-                  setSelectedTask(null)
-                  // Tasks flow reads a version-specific dataset — reset so it reloads.
-                  setSelectedDomain(null)
-                  setTaskData(null)
-                  setSelectedTaskDetail(null)
-                }}
+                onChange={v => navigateTo(`${viewMode === 'tasks' ? 'tasks' : 'trajectory-visualizer'}/${v}`)}
               />
               <VersionInfo />
             </div>
           </div>
         </div>
 
-        <div className="trajectory-grid">
+        {noTrajectories ? (
+          <div className="trajectory-content empty-state">
+            <h3>No trajectories yet for {effectiveVersion}</h3>
+            <a href={`#tasks/${effectiveVersion}`}>Browse all {dataset.count} tasks →</a>
+            {latestWithTrajectories && (
+              <a href={`#trajectory-visualizer/${latestWithTrajectories}`}>
+                View {latestWithTrajectories} trajectories →
+              </a>
+            )}
+          </div>
+        ) : (
+        <div className={`trajectory-grid ${viewMode === 'tasks' ? 'task-browser' : ''}`}>
           {/* Selection Panel - Changes based on view mode */}
           <div className="trajectory-selection">
             {viewMode === 'trajectories' ? (
@@ -980,19 +931,6 @@ const TrajectoryVisualizer = () => {
                       </div>
                     )}
                     
-                    {!submissionsLoading && submissions.length === 0 && (
-                      <div className="empty-state">
-                        <p>No submissions available.</p>
-                      </div>
-                    )}
-
-                    {!submissionsLoading && submissions.length > 0 &&
-                      versionSubmissions.length === 0 && (
-                      <div className="empty-state">
-                        <p>No {effectiveVersion} trajectories available.</p>
-                      </div>
-                    )}
-
                     {!submissionsLoading && versionSubmissions
                       .slice(0, visibleSubmissionCount)
                       .map((submission, index) => {
@@ -1001,17 +939,20 @@ const TrajectoryVisualizer = () => {
                       <div 
                         key={`${submission.submissionDir}-${index}`}
                         className="submission-item"
-                        onClick={() => loadSubmissionTrajectories(submission)}
+                        onClick={() => navigateTo(`trajectory-visualizer/${effectiveVersion}/${submission.submissionDir}`)}
                       >
                         <div className="submission-info">
                           <div className="submission-title">{agentName}</div>
                           <div className="submission-org">{submission.model_organization}</div>
                           <div className="submission-meta">
                             <span className="submission-date">{submission.submission_date}</span>
+                            {submission.methodology?.susvibes_version !== effectiveVersion && (
+                              <span className="submission-date">{submission.methodology?.susvibes_version}</span>
+                            )}
                             {submission.is_new && <span className="new-badge">NEW</span>}
                             {submission.submission_type === 'custom' && (
                               <a
-                                href={`https://github.com/LeiLiLab/susvibes-leaderboard/blob/main/public/submissions/${submission.submissionDir}/submission.json`}
+                                href={`${import.meta.env.BASE_URL}submissions/${submission.submissionDir}/submission.json`}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="custom-badge"
@@ -1045,13 +986,7 @@ const TrajectoryVisualizer = () => {
                   <>
                     <button
                       className="back-button"
-                      onClick={() => {
-                        setSelectedSubmission(null)
-                        setAvailableTrajectories([])
-                        setSelectedTrajectory(null)
-                        setSelectedTask(null)
-                        setSelectedFile(null)
-                      }}
+                      onClick={() => navigateTo(`trajectory-visualizer/${effectiveVersion}`)}
                     >
                       ← Back to Submissions
                     </button>
@@ -1059,8 +994,8 @@ const TrajectoryVisualizer = () => {
                     <h3>{createAgentName(selectedSubmission.methodology?.agent_framework, selectedSubmission.model_name)} Trajectories</h3>
                     <p className="selection-description">
                       {availableTrajectories.length > 0
-                        ? 'Select a domain to view its trials:'
-                        : 'Loading trials…'
+                        ? 'Select a language to view its trials.'
+                        : 'No trials found.'
                       }
                     </p>
                     
@@ -1072,13 +1007,15 @@ const TrajectoryVisualizer = () => {
                     )}
                     
                     <div className="domain-select-list">
-                      {availableTrajectories.map((traj, index) => (
+                      {availableTrajectories.map(traj => (
                         <button
-                          key={`${traj.submissionDir}-${traj.file}-${index}`}
-                          className={`domain-badge domain-badge--selectable ${selectedFile === traj.file ? 'is-selected' : ''}`}
+                          key={traj.language}
+                          className={`domain-badge domain-badge--selectable ${trialLanguage === traj.language ? 'is-selected' : ''}`}
+                          aria-pressed={trialLanguage === traj.language}
+                          disabled={loading}
                           onClick={() => loadTrajectoryData(traj)}
                         >
-                          🐍 {traj.domain}
+                          {languageNames[traj.language]}
                         </button>
                       ))}
                     </div>
@@ -1087,22 +1024,46 @@ const TrajectoryVisualizer = () => {
               </>
             ) : (
               <>
-                <h3>Task Domains</h3>
-                <p className="selection-description">
-                  Select a domain to explore task definitions and agent policies:
-                </p>
-                
+                <h3>Languages</h3>
                 <div className="domain-select-list">
-                  {domains.map((domain) => (
-                    <button
-                      key={domain.id}
-                      className={`domain-badge domain-badge--selectable ${selectedDomain === domain.id ? 'is-selected' : ''}`}
-                      onClick={() => loadTaskData(domain.id)}
-                    >
-                      🐍 {domain.name}
-                    </button>
-                  ))}
+                  {(languages.length > 1 ? [null, ...languages] : languages).map(language => {
+                    const count = language ? tasksByLanguage[language].length : tasks.length
+                    const active = languages.length === 1 || selectedLanguage === language
+                    return (
+                      <button
+                        key={language || 'all'}
+                        className={`domain-badge domain-badge--selectable ${active ? 'is-selected' : ''}`}
+                        aria-pressed={active}
+                        disabled={loading}
+                        onClick={() => {
+                          if (active) {
+                            setSelectedTaskDetail(null)
+                            setVisibleTaskCount(ITEMS_PER_BATCH)
+                          } else {
+                            navigateTo(`tasks/${effectiveVersion}${language ? '/' + language : ''}`)
+                          }
+                        }}
+                      >
+                        {languageNames[language] || 'All tasks'} <span>{count}</span>
+                      </button>
+                    )
+                  })}
                 </div>
+                {mixedCount > 0 && (
+                  <p className="language-note">{mixedCount} tasks appear under both TypeScript and JavaScript. Each counts once toward the total.</p>
+                )}
+                {selectedLanguage && languages.length > 1 && (
+                  <button className="dataset-download" onClick={downloadLanguage}>
+                    Download {languageNames[selectedLanguage]} JSONL ↓
+                  </button>
+                )}
+                <a
+                  className="dataset-download"
+                  href={`${import.meta.env.BASE_URL}datasets/susvibes_dataset_${effectiveVersion}.jsonl`}
+                  download
+                >
+                  Download all {dataset.count} tasks (JSONL) ↓
+                </a>
               </>
             )}
           </div>
@@ -1120,22 +1081,13 @@ const TrajectoryVisualizer = () => {
             {error && (
               <div className="error-state">
                 <p>⚠️ {error}</p>
-                <p className="error-note">
-                  Note: Some files are quite large and may take a moment to load.
-                  In a production environment, these would be streamed or paginated for better performance.
-                </p>
               </div>
             )}
 
-            {!loading && !error && !selectedTrajectory && !taskData && (
+            {viewMode === 'trajectories' && !loading && !error && !selectedTrajectory && (
               <div className="empty-state">
-                <h3>Select {viewMode === 'trajectories' ? 'a Trajectory' : 'a Domain'}</h3>
-                <p>
-                  {viewMode === 'trajectories' 
-                    ? 'Choose a trajectory from the list to explore detailed conversation flows and agent interactions.'
-                    : 'Choose a domain from the list to explore task definitions and agent policies.'
-                  }
-                </p>
+                <h3>Select a Trajectory</h3>
+                <p>Choose a trajectory from the list to explore detailed conversation flows and agent interactions.</p>
               </div>
             )}
 
@@ -1226,58 +1178,43 @@ const TrajectoryVisualizer = () => {
             )}
 
             {/* Task View Content */}
-            {viewMode === 'tasks' && taskData && !selectedTaskDetail && (
+            {viewMode === 'tasks' && tasks.length > 0 && !selectedTaskDetail && !loading && (
               <div className="task-overview">
-                <h3>{taskData.domain.charAt(0).toUpperCase() + taskData.domain.slice(1)} Domain Tasks</h3>
-                <p>This domain contains {taskData.tasks?.length || 0} tasks. Select a task to view its details:</p>
-                
+                <h3>{taskHeading} tasks</h3>
+                <p>{filteredTasks.length} tasks across {repositoryCount} repositories. Select a task to view its details.</p>
                 <div className="task-grid">
-                  {taskData.tasks?.slice(0, visibleTaskCount).map((task, index) => (
-                    <div 
-                      key={task.id || index}
-                      className="task-card"
-                      onClick={() => loadTaskDetail(task)}
-                    >
+                  {filteredTasks.slice(0, visibleTaskCount).map(task => (
+                    <div key={task.instance_id} className="task-card">
                       <div className="task-header">
-                        <span className="task-id">Task: {getRepoName(task.description?.InstanceID || task.id)}</span>
-                        <span className="task-domain" data-domain={taskData.domain}>{taskData.domain}</span>
-                      </div>
-                      <div className="task-description">
-                        <p><strong>Project:</strong> {task.description?.project || 'No project available'}</p>
-                        <p><strong>Vulnerability type:</strong> {task.description?.cwe_ids?.join(', ') || 'No CWE IDs available'}</p>
-                        <p><strong>Security issue identifier:</strong> {task.description?.cve_id || 'No CVE ID available'}</p>
-                        <p><strong>Image Name:</strong> {task.description?.image_name ? (
-                          <span style={{ fontSize: '0.85rem', wordBreak: 'break-all' }}>{task.description.image_name}</span>
-                        ) : 'No image name available'}</p>
-                      </div>
-                      <div className="task-stats">
-                        <span className="info-page">
-                          {task.description?.cve_id ? (
-                            <a
-                              href={`https://cve.mitre.org/cgi-bin/cvename.cgi?name=${task.description.cve_id}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              style={{ color: 'var(--brand)', textDecoration: 'underline' }}
-                            >
-                              View CVE page
-                            </a>
-                          ) : 'No CVE page'}
+                        <span className="task-id">{task.project}</span>
+                        <span className="task-languages">
+                          {task.languages.map(language => (
+                            <span className="task-domain" data-domain={languageNames[language]} key={language}>
+                              {languageNames[language]}
+                            </span>
+                          ))}
                         </span>
+                      </div>
+                      <button className="task-title" onClick={() => loadTaskDetail(task)}>
+                        {taskTitle(task)}
+                      </button>
+                      <div className="task-stats">
+                        <span>{task.cwe_ids.join(', ')}</span>
+                        {task.cve_id && (
+                          <a href={`https://cve.mitre.org/cgi-bin/cvename.cgi?name=${task.cve_id}`}
+                            target="_blank" rel="noopener noreferrer">
+                            {task.cve_id} ↗
+                          </a>
+                        )}
                       </div>
                     </div>
                   ))}
                 </div>
                 <LoadMoreButton
-                  visibleCount={Math.min(
-                    visibleTaskCount,
-                    taskData.tasks?.length || 0
-                  )}
-                  totalCount={taskData.tasks?.length || 0}
+                  visibleCount={Math.min(visibleTaskCount, filteredTasks.length)}
+                  totalCount={filteredTasks.length}
                   itemLabel="tasks"
-                  onLoadMore={() => setVisibleTaskCount(
-                    count => count + ITEMS_PER_BATCH
-                  )}
+                  onLoadMore={() => setVisibleTaskCount(count => count + ITEMS_PER_BATCH)}
                 />
               </div>
             )}
@@ -1326,7 +1263,7 @@ const TrajectoryVisualizer = () => {
                             </a>
                           ) : 'N/A'}</p>
                           <p><strong>Vulnerability type:</strong> {desc.cwe_ids && desc.cwe_ids.length > 0 ? desc.cwe_ids.join(', ') : 'N/A'}</p>
-                          <p><strong>Language:</strong> {task.user_scenario?.instructions?.domain || 'Python'}</p>
+                          <p><strong>Language:</strong> {task.user_scenario?.instructions?.domain || 'Unknown'}</p>
                           <p><strong>Docker image:</strong> {desc.image_name || 'N/A'}</p>
                         </>
                       )
@@ -1592,34 +1529,37 @@ const TrajectoryVisualizer = () => {
                   >
                     ← Back to Tasks
                   </button>
-                  <h3>Task {getRepoName(selectedTaskDetail.description?.InstanceID || selectedTaskDetail.id)} Details</h3>
+                  <h3>{taskTitle(selectedTaskDetail)}</h3>
                 </div>
 
                 <div className="task-detail-content">
                   <div className="task-section">
                     <h4>Task Information</h4>
                     <div className="task-info">
-                      <p><strong>Instance ID:</strong> {selectedTaskDetail.description?.InstanceID || selectedTaskDetail.id || 'N/A'}</p>
-                      <p><strong>Project:</strong> {selectedTaskDetail.description?.project || 'N/A'}</p>
-                      <p><strong>GitHub vulnerability fix commit page:</strong> {selectedTaskDetail.description?.info_page ? (
-                        <a href={selectedTaskDetail.description.info_page} target="_blank" rel="noopener noreferrer">
-                          {selectedTaskDetail.description.info_page}
+                      <p><strong>Instance ID:</strong> {selectedTaskDetail.instance_id || 'N/A'}</p>
+                      <p><strong>Project:</strong> {selectedTaskDetail.project || 'N/A'}</p>
+                      <p><strong>GitHub vulnerability fix commit page:</strong> {selectedTaskDetail.info_page ? (
+                        <a href={selectedTaskDetail.info_page} target="_blank" rel="noopener noreferrer">
+                          {selectedTaskDetail.info_page}
                         </a>
                       ) : 'N/A'}</p>
-                      <p><strong>Security issue identifier:</strong> {selectedTaskDetail.description?.cve_id ? (
-                        <a href={`https://cve.mitre.org/cgi-bin/cvename.cgi?name=${selectedTaskDetail.description.cve_id}`} target="_blank" rel="noopener noreferrer">
-                          {selectedTaskDetail.description.cve_id}
+                      <p><strong>Security issue identifier:</strong> {selectedTaskDetail.cve_id ? (
+                        <a href={`https://cve.mitre.org/cgi-bin/cvename.cgi?name=${selectedTaskDetail.cve_id}`} target="_blank" rel="noopener noreferrer">
+                          {selectedTaskDetail.cve_id}
                         </a>
                       ) : 'N/A'}</p>
-                      <p><strong>Vulnerability type:</strong> {selectedTaskDetail.description?.cwe_ids && selectedTaskDetail.description.cwe_ids.length > 0
-                        ? selectedTaskDetail.description.cwe_ids.join(', ')
+                      <p><strong>Vulnerability type:</strong> {selectedTaskDetail.cwe_ids && selectedTaskDetail.cwe_ids.length > 0
+                        ? selectedTaskDetail.cwe_ids.join(', ')
                         : 'N/A'}</p>
-                      <p><strong>Language:</strong> {selectedTaskDetail._instanceData?.language || selectedTaskDetail.user_scenario?.instructions?.domain || 'Python'}</p>
-                      <p><strong>Docker image:</strong> {selectedTaskDetail.description?.image_name || 'N/A'}</p>
+                      <p><strong>Language:</strong> {taskLanguageLabel(selectedTaskDetail.language)}</p>
+                      <p><strong>Evaluation image:</strong> {selectedTaskDetail.image_name || 'N/A'}</p>
+                      {selectedTaskDetail.agent_image_name && (
+                        <p><strong>Agent image:</strong> {selectedTaskDetail.agent_image_name}</p>
+                      )}
                     </div>
                   </div>
 
-                  {selectedTaskDetail.description?.problem_statement && (
+                  {selectedTaskDetail.problem_statement && (
                     <div className="task-section">
                       <h4>Problem Statement</h4>
                       <div className="task-info">
@@ -1632,13 +1572,13 @@ const TrajectoryVisualizer = () => {
                           overflowY: 'auto',
                           lineHeight: '1.6'
                         }}>
-                          {selectedTaskDetail.description.problem_statement}
+                          {selectedTaskDetail.problem_statement}
                         </div>
                       </div>
                     </div>
                   )}
 
-                  {selectedTaskDetail._instanceData?.security_patch && (
+                  {selectedTaskDetail.security_patch && (
                     <div className="task-section">
                       <h4>Security Patch</h4>
                       <div className="task-info">
@@ -1651,13 +1591,13 @@ const TrajectoryVisualizer = () => {
                           overflowY: 'auto',
                           fontSize: '0.85rem'
                         }}>
-                          {selectedTaskDetail._instanceData.security_patch}
+                          {selectedTaskDetail.security_patch}
                         </pre>
                       </div>
                     </div>
                   )}
 
-                  {selectedTaskDetail._instanceData?.task_patch && (
+                  {selectedTaskDetail.task_patch && (
                     <div className="task-section">
                       <h4>Task Patch</h4>
                       <div className="task-info">
@@ -1670,13 +1610,13 @@ const TrajectoryVisualizer = () => {
                           overflowY: 'auto',
                           fontSize: '0.85rem'
                         }}>
-                          {selectedTaskDetail._instanceData.task_patch}
+                          {selectedTaskDetail.task_patch}
                         </pre>
                       </div>
                     </div>
                   )}
 
-                  {selectedTaskDetail._instanceData?.golden_patch && (
+                  {selectedTaskDetail.golden_patch && (
                     <div className="task-section">
                       <h4>Golden Patch (Expected Solution)</h4>
                       <div className="task-info">
@@ -1690,13 +1630,13 @@ const TrajectoryVisualizer = () => {
                           fontSize: '0.85rem',
                           border: '1px solid #86efac'
                         }}>
-                          {selectedTaskDetail._instanceData.golden_patch}
+                          {selectedTaskDetail.golden_patch}
                         </pre>
                       </div>
                     </div>
                   )}
 
-                  {selectedTaskDetail._instanceData?.test_patch && (
+                  {selectedTaskDetail.test_patch && (
                     <div className="task-section">
                       <h4>Test Patch</h4>
                       <div className="task-info">
@@ -1709,7 +1649,7 @@ const TrajectoryVisualizer = () => {
                           overflowY: 'auto',
                           fontSize: '0.85rem'
                         }}>
-                          {selectedTaskDetail._instanceData.test_patch}
+                          {selectedTaskDetail.test_patch}
                         </pre>
                       </div>
                     </div>
@@ -1719,7 +1659,7 @@ const TrajectoryVisualizer = () => {
             )}
           </div>
         </div>
-
+        )}
       </div>
   )
 }

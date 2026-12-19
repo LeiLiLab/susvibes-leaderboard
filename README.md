@@ -34,10 +34,10 @@
 
 We welcome community submissions. Results are added through pull requests. At a high level:
 
-1. **Evaluate your model** with [SusVibes](https://github.com/LeiLiLab/susvibes) — on **v1.0**
-   (186 tasks, the current set). Results on **v0.0** (200 tasks) are still accepted and ranked on
-   their own board; see the
-   [release notes](https://github.com/LeiLiLab/susvibes/releases/tag/v1.0) for what changed.
+1. **Evaluate your model** with [SusVibes](https://github.com/LeiLiLab/susvibes). Choose
+   [v2.0](public/datasets/susvibes_dataset_v2.0.jsonl) for 268 tasks in TypeScript, JavaScript
+   and Python. The earlier v1.0 (186 tasks) and v0.0 (200 tasks) datasets cover Python.
+   The v1.0 and v2.0 Python rankings are shared. TypeScript and JavaScript have separate rankings.
 2. **Assemble a submission directory** — a `submission.json` (metadata + scores), plus a
    `trajectories/` folder with your run's trajectory and summary files. Trajectories are optional,
    but they are what earns the ✅ Verified badge.
@@ -55,6 +55,38 @@ process** (standard vs custom submissions, naming, the review checklist).
 | [docs/TRAJECTORY_FORMAT.md](docs/TRAJECTORY_FORMAT.md) | The exact `trajectories/` file format — `trials.json` + `summary.json` (the single source of truth). |
 
 ## 🔧 Development
+
+### Datasets
+
+Open `#tasks/v2.0` for all 268 tasks or append `/typescript`, `/javascript` or `/python` to
+browse and download one language. The six dual-labeled tasks appear in both the 51 TypeScript
+and 37 JavaScript tasks. The full dataset counts each ID once. The leaderboard opens on
+the newest version with scores. Standard and Custom are both selected by default.
+Each language keeps its own filter selections until you leave the leaderboard or reload.
+
+The v2.0 JSONL combines the archived `public/datasets/susvibes_dataset_v1.0.jsonl`
+(186 Python tasks) with `datasets/default/susvibes_tsjs.82.jsonl` from the SusVibes repository
+(82 additional tasks). Both versions show the same Python results and trajectories.
+Submission details retain the original version. When the same agent and configuration
+have multiple scores on these tasks, both rankings show the most recent submission.
+When submission dates match, the newer dataset version takes precedence.
+
+Run `npm run import:safevibe-v2` to rebuild the guarded GPT-5.6 Sol and Muse Spark
+scores from the four consolidated runs in `../safevibe/evaluation/results`. Supply
+another results directory with `npm run import:safevibe-v2 -- /path/to/results`.
+The importer checks the per-task reports against the recorded hashes and graded patches.
+It writes only the submission metadata and pass lists. Both Python runs exclude one
+incorrect security pass for Black, confirmed by the saved logs.
+
+The GLM-4.7-Flash and Nemotron 3.5 Lightning guarded submissions each bundle 268
+trajectories. Open `#trajectory-visualizer/v2.0` and select a model and language
+to inspect the conversations, including attempts without an accepted prediction.
+Verification details list missing predictions and grading errors.
+
+To add a version, put `susvibes_dataset_<version>.jsonl` in `public/datasets/`, register
+the version in `src/utils/version.js` and update the submission schema. Run `npm run generate:data`
+to refresh the tracked metadata and submission index. Development and production builds
+also run this step automatically.
 
 ### Project Structure
 ```

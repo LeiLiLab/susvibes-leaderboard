@@ -1,7 +1,8 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import PillSelect from './PillSelect'
 import VersionInfo from './VersionInfo'
-import { sortVersionsDesc } from '../utils/version'
+import { DATASETS, DATASET_VERSIONS, submissionLanguages } from '../utils/version'
+import { languageNames } from '../utils/datasets'
 import { getLatestSubmissionDate } from '../utils/submissionDate'
 import { loadSubmissionEntries } from '../utils/submissions'
 import './Leaderboard.css'
@@ -265,15 +266,20 @@ const modelLabelPlugin = {
   }
 }
 
+// Helper function to create composite key from agent framework and model name
+const createAgentName = (agentFramework, modelName, submissionType, customLabel) => {
+  const framework = agentFramework || 'unknown'
+  if (submissionType === 'custom' && customLabel) {
+    return `${modelName}::${framework}::custom-${customLabel}`
+  }
+  return `${modelName}::${framework}`
+}
+
 const Leaderboard = () => {
-  // Chart state for leaderboard
-  const [chartInstance, setChartInstance] = useState(null)
   // Add leaderboard view state with localStorage persistence
   const [leaderboardView, setLeaderboardView] = useState(() => {
     return localStorage.getItem('leaderboardView') || 'table'
   })
-  // Domain is always Python for SusVibes
-  const [domain] = useState('python')
   // Add sorting state for table with localStorage persistence
   const [sortColumn, setSortColumn] = useState(() => {
     return localStorage.getItem('sortColumn') || 'funcpass1'
@@ -281,27 +287,26 @@ const Leaderboard = () => {
   const [sortDirection, setSortDirection] = useState(() => {
     return localStorage.getItem('sortDirection') || 'desc'
   })
-  // Add submission type filter state (standard vs custom)
-  const [showStandard, setShowStandard] = useState(() => {
-    const stored = localStorage.getItem('showStandard')
-    return stored === null ? true : stored === 'true'
-  })
-  const [showCustom, setShowCustom] = useState(() => {
-    const stored = localStorage.getItem('showCustom')
-    return stored === null ? false : stored === 'true'
-  })
   // Info tooltip state
   const [showFilterInfo, setShowFilterInfo] = useState(false)
 
-  // Dataset version filter. v0.0 and v1.0 are different task sets ranked separately, both
-  // kept selectable; keyed off each submission's methodology.susvibes_version (required by
-  // schema.json, so the 'v1.0' fallbacks below only guard malformed data).
-  // null until a version is chosen; effectiveVersion falls back to the latest present.
+  // An agent can submit separate scores for each version and language.
   const [datasetVersion, setDatasetVersion] = useState(null)
-
-  // Add state for dynamically loaded data
-  const [passKData, setPassKData] = useState({})
-  const [fullSubmissionData, setFullSubmissionData] = useState({}) // Store full submission.json data
+  const [selectedLanguage, setSelectedLanguage] = useState(null)
+  const [boards, setBoards] = useState({})
+  const latestRanked = DATASET_VERSIONS.find(version => boards[version])
+  const effectiveVersion = datasetVersion ?? latestRanked ?? DATASET_VERSIONS[0]
+  const dataset = DATASETS[effectiveVersion]
+  const versionBoards = boards[effectiveVersion]
+  const language = selectedLanguage ??
+    dataset.languages.find(key => versionBoards?.[key]) ?? dataset.languages[0]
+  const passKData = versionBoards?.[language]
+  // Start each language with both types visible, ignoring the old saved Custom-off default.
+  const [typeFilters, setTypeFilters] = useState({})
+  const { standard: showStandard = true, custom: showCustom = true } = typeFilters[language] ?? {}
+  const setTypeFilter = (type, checked) => {
+    setTypeFilters(prev => ({ ...prev, [language]: { ...prev[language], [type]: checked } }))
+  }
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState(null)
 
@@ -322,22 +327,6 @@ const Leaderboard = () => {
   // Pinned tooltips state for persistent click-based popups
   const [pinnedTooltips, setPinnedTooltips] = useState([])
 
-  // Dataset versions present in the data, newest first; selection falls back to the latest.
-  const availableVersions = useMemo(
-    () => sortVersionsDesc([...new Set(Object.values(passKData).map(m => m.version || 'v1.0'))]),
-    [passKData]
-  )
-  const effectiveVersion = datasetVersion ?? availableVersions[0] ?? 'v1.0'
-
-  // Helper function to create composite key from agent framework and model name
-  const createAgentName = (agentFramework, modelName, submissionType, customLabel) => {
-    const framework = agentFramework || 'unknown'
-    if (submissionType === 'custom' && customLabel) {
-      return `${modelName}::${framework}::custom-${customLabel}`
-    }
-    return `${modelName}::${framework}`
-  }
-
   // Helper function to parse agent name
   const parseAgentName = (agentName) => {
     const parts = agentName.split('::')
@@ -350,7 +339,7 @@ const Leaderboard = () => {
 
   // Function to handle model click and show details
   const handleModelClick = (agentName) => {
-    const submissionData = fullSubmissionData[agentName]
+    const submissionData = passKData[agentName]?.submission
     if (submissionData) {
       setSelectedSubmission(submissionData)
       setShowModal(true)
@@ -368,17 +357,17 @@ const Leaderboard = () => {
   }
 
   // Function to load submission data from JSON files
-  const loadSubmissionData = async () => {
+  const loadSubmissionData = useCallback(async () => {
     try {
       setIsLoading(true)
       setLoadError(null)
 
-      const loadedData = {}
-      const fullSubmissions = {}
+      const byVersion = {}
       const loadedSubmissions = await loadSubmissionEntries(
         import.meta.env.BASE_URL
       )
 
+      const latestSubmissionDate = getLatestSubmissionDate(loadedSubmissions)
       for (const submission of loadedSubmissions) {
         const submissionDir = submission.submissionDir
         try {
@@ -388,26 +377,15 @@ const Leaderboard = () => {
           const customLabel = submission.custom_label || null
           const agentName = createAgentName(agentFramework, submission.model_name, submissionType, customLabel)
 
-          // Store full submission data for modal display
-          fullSubmissions[agentName] = {
-            ...submission,
-            submissionDir // Include directory name for potential trajectory access
+          const version = submission.methodology?.susvibes_version || 'v1.0'
+          if (!DATASET_VERSIONS.includes(version)) {
+            console.warn(`Skipping ${submissionDir}: unknown dataset version ${version}`)
+            continue
           }
-
-          // Convert JSON format to internal format for SusVibes (Python domain only)
-          const pythonData = {
-            funcPass1: submission.results.python?.func_pass_1 || null,
-            secPass1: submission.results.python?.sec_pass_1 || null
-          }
-
+          const isNew = submission.submission_date === latestSubmissionDate
           const modelData = {
-            python: pythonData,
-            // Cost information
-            costs: {
-              python: submission.results.python?.cost || null
-            },
-            isNew: false,
-            version: submission.methodology?.susvibes_version || 'v1.0',
+            submission: { ...submission, is_new: isNew },
+            isNew,
             agentName: agentName,
             modelName: submission.model_name,
             agentFramework: agentFramework,
@@ -422,56 +400,66 @@ const Leaderboard = () => {
             verificationDetails: submission.methodology?.verification || null,
             // Submission type: 'standard' (default) or 'custom'
             submissionType: submission.submission_type || 'standard',
-            // For custom submissions, store the label and link to the submission.json in the leaderboard repo
+            // Serve the submission from the same version of the site as the displayed scores.
             customLabel: customLabel || null,
             customRefUrl: submissionType === 'custom'
-              ? `https://github.com/LeiLiLab/susvibes-leaderboard/blob/main/public/submissions/${submissionDir}/submission.json`
+              ? `${import.meta.env.BASE_URL}submissions/${submissionDir}/submission.json`
               : null
           }
 
-          loadedData[agentName] = modelData
+          for (const target of DATASET_VERSIONS) {
+            for (const key of submissionLanguages(submission, target)) {
+              const scores = submission.results[key]
+              if (scores.func_pass_1 == null && scores.sec_pass_1 == null) continue
+              byVersion[target] ??= {}
+              const board = byVersion[target][key] ??= {}
+              // Shared rankings use the latest submission, with the newer version breaking date ties.
+              const previous = board[agentName]?.submission
+              if (previous) {
+                const previousVersion = previous.methodology?.susvibes_version || 'v1.0'
+                if (previous.submission_date > submission.submission_date ||
+                  (previous.submission_date === submission.submission_date &&
+                    DATASET_VERSIONS.indexOf(previousVersion) < DATASET_VERSIONS.indexOf(version))) continue
+              }
+              board[agentName] = {
+                ...modelData,
+                funcPass1: scores.func_pass_1 ?? null,
+                secPass1: scores.sec_pass_1 ?? null,
+                cost: scores.cost ?? null
+              }
+            }
+          }
         } catch (error) {
           console.warn(`Error loading ${submissionDir}:`, error)
         }
       }
 
-      const latestSubmissionDate = getLatestSubmissionDate(loadedSubmissions)
-      Object.entries(fullSubmissions).forEach(([agentName, submission]) => {
-        const isNew = submission.submission_date === latestSubmissionDate
-        fullSubmissions[agentName].is_new = isNew
-        loadedData[agentName].isNew = isNew
-      })
-
-      setPassKData(loadedData)
-      setFullSubmissionData(fullSubmissions)
+      setBoards(byVersion)
     } catch (error) {
       console.error('Error loading submission data:', error)
       setLoadError(error.message)
     } finally {
       setIsLoading(false)
     }
-  }
+  }, [])
 
   // Load data on component mount
   useEffect(() => {
     loadSubmissionData()
-  }, [])
+  }, [loadSubmissionData])
 
   // Initialize filter options when data loads
   useEffect(() => {
-    if (Object.keys(passKData).length > 0) {
+    setPinnedTooltips([])
+    if (passKData) {
       const models = new Set()
       const frameworks = new Set()
 
       Object.keys(passKData).forEach(agentName => {
         const modelData = passKData[agentName]
-        const domainData = modelData[domain]
-
-        // Only this dataset version
-        if ((modelData.version || 'v1.0') !== effectiveVersion) return
 
         // Only include models/frameworks that have valid chart data
-        if (domainData && domainData.funcPass1 !== null && domainData.secPass1 !== null) {
+        if (modelData.funcPass1 !== null && modelData.secPass1 !== null) {
           const modelName = modelData.modelName || parseAgentName(agentName).modelName
           const agentFramework = modelData.agentFramework || parseAgentName(agentName).agentFramework || 'unknown'
           models.add(modelName)
@@ -486,23 +474,7 @@ const Leaderboard = () => {
       setSelectedModels(new Set(models))
       setSelectedFrameworks(new Set(frameworks))
     }
-  }, [passKData, domain, effectiveVersion])
-
-  // Initialize chart when leaderboard view is active and chart view is selected
-  useEffect(() => {
-    if (leaderboardView === 'chart' && !isLoading && Object.keys(passKData).length > 0) {
-      // Small delay to ensure DOM is ready
-      const timer = setTimeout(() => {
-        initializeChart().catch(error => {
-          console.error('Failed to initialize chart:', error)
-        })
-      }, 200)
-
-      return () => {
-        clearTimeout(timer)
-      }
-    }
-  }, [leaderboardView, domain, isLoading, passKData, showStandard, showCustom, selectedModels, selectedFrameworks, effectiveVersion]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [passKData])
 
   // Draw point styles on legend canvases when legend data changes
   useEffect(() => {
@@ -601,8 +573,6 @@ const Leaderboard = () => {
     localStorage.setItem('leaderboardView', leaderboardView)
   }, [leaderboardView])
 
-  // Domain is fixed to 'python', no need to save to localStorage
-
   useEffect(() => {
     localStorage.setItem('sortColumn', sortColumn)
   }, [sortColumn])
@@ -610,14 +580,6 @@ const Leaderboard = () => {
   useEffect(() => {
     localStorage.setItem('sortDirection', sortDirection)
   }, [sortDirection])
-
-  useEffect(() => {
-    localStorage.setItem('showStandard', showStandard)
-  }, [showStandard])
-
-  useEffect(() => {
-    localStorage.setItem('showCustom', showCustom)
-  }, [showCustom])
 
   // Close filter info popup when clicking outside
   useEffect(() => {
@@ -630,21 +592,7 @@ const Leaderboard = () => {
     return () => document.removeEventListener('click', handleClickOutside)
   }, [showFilterInfo])
 
-  const initializeChart = async () => {
-    const canvas = document.getElementById('passKChart')
-    if (!canvas) return
-
-    // Destroy existing chart if it exists
-    if (chartInstance) {
-      if (chartInstance.cleanupListeners) {
-        chartInstance.cleanupListeners()
-      }
-      chartInstance.destroy()
-    }
-
-    const { default: Chart } = await import('chart.js/auto')
-    if (!canvas.isConnected) return
-
+  const initializeChart = useCallback((Chart, canvas) => {
     const ctx = canvas.getContext('2d')
 
     // Use getModelColor helper for consistent, scalable colors
@@ -660,12 +608,6 @@ const Leaderboard = () => {
       // First pass: collect all data points grouped by framework
       Object.keys(passKData).forEach(agentName => {
         const modelData = passKData[agentName]
-        const domainData = modelData[domain]
-
-        // Filter by dataset version
-        if ((modelData.version || 'v1.0') !== effectiveVersion) {
-          return
-        }
 
         // Filter by submission type
         const isStandard = modelData.submissionType === 'standard' || !modelData.submissionType
@@ -675,7 +617,7 @@ const Leaderboard = () => {
         }
 
         // Skip models that don't have both funcPass1 and secPass1 data
-        if (!domainData || domainData.funcPass1 === null || domainData.secPass1 === null) {
+        if (modelData.funcPass1 === null || modelData.secPass1 === null) {
           return
         }
 
@@ -700,8 +642,8 @@ const Leaderboard = () => {
         const color = getModelColor(modelName)
 
         frameworkGroups[agentFramework].push({
-          x: domainData.funcPass1,
-          y: domainData.secPass1,
+          x: modelData.funcPass1,
+          y: modelData.secPass1,
           label: `${agentName}${modelData.isNew ? ' 🆕' : ''}`,
           color: color,
           modelName: modelName,
@@ -801,7 +743,7 @@ const Leaderboard = () => {
     const datasets = createDatasets()
     const axisLimits = calculateAxisLimits(datasets)
 
-    const chart = new Chart(ctx, {
+    return new Chart(ctx, {
       type: 'scatter',
       data: {
         datasets: datasets
@@ -952,8 +894,23 @@ const Leaderboard = () => {
       }
     })
 
-    setChartInstance(chart)
-  }
+  }, [passKData, showStandard, showCustom, selectedModels, selectedFrameworks])
+
+  // A language or filter can change while the Chart.js module is still loading.
+  useEffect(() => {
+    if (leaderboardView !== 'chart' || isLoading || !passKData) return
+    const canvas = document.getElementById('passKChart')
+    if (!canvas) return
+    let active = true
+    let chart
+    import('chart.js/auto').then(({ default: Chart }) => {
+      if (active) chart = initializeChart(Chart, canvas)
+    }).catch(error => console.error('Failed to initialize chart:', error))
+    return () => {
+      active = false
+      chart?.destroy()
+    }
+  }, [leaderboardView, isLoading, passKData, initializeChart])
 
   // Handle column sorting
   const handleSort = (column) => {
@@ -964,15 +921,6 @@ const Leaderboard = () => {
       setSortDirection('desc')
     }
   }
-
-  // Clean up chart instance on unmount
-  useEffect(() => {
-    return () => {
-      if (chartInstance) {
-        chartInstance.destroy()
-      }
-    }
-  }, [chartInstance])
 
   // Loading and error states
   if (isLoading) {
@@ -996,17 +944,6 @@ const Leaderboard = () => {
           <button onClick={loadSubmissionData} className="retry-button">
             Retry
           </button>
-        </div>
-      </div>
-    )
-  }
-
-  if (Object.keys(passKData).length === 0) {
-    return (
-      <div className="leaderboard-container">
-        <h2 className="leaderboard-title">SusVibes Leaderboard</h2>
-        <div className="empty-state">
-          <p>No leaderboard data available.</p>
         </div>
       </div>
     )
@@ -1042,20 +979,33 @@ const Leaderboard = () => {
           </div>
         </div>
 
-        {/* Domain Display (Python only for SusVibes) */}
-        <div className="domain-display">
-          <div className="domain-badge">
-            🐍 Python
+        {dataset.languages.length === 1 ? (
+          <div className="domain-badge">🐍 {languageNames[language]}</div>
+        ) : (
+          <div className="leaderboard-languages" role="group" aria-label="Leaderboard language">
+            {dataset.languages.map(key => (
+              <button
+                key={key}
+                className={`domain-badge domain-badge--selectable ${key === language ? 'is-selected' : ''}`}
+                aria-pressed={key === language}
+                onClick={() => setSelectedLanguage(key)}
+              >
+                {languageNames[key]}
+              </button>
+            ))}
           </div>
-        </div>
+        )}
 
         {/* Dataset version selector — scales to any number of versions */}
         <div className="version-selector-row">
           <PillSelect
             label="Version"
-            options={availableVersions}
+            options={DATASET_VERSIONS}
             value={effectiveVersion}
-            onChange={setDatasetVersion}
+            onChange={version => {
+              setDatasetVersion(version)
+              setSelectedLanguage(null)
+            }}
           />
           <VersionInfo />
         </div>
@@ -1066,7 +1016,7 @@ const Leaderboard = () => {
             <input
               type="checkbox"
               checked={showStandard}
-              onChange={(e) => setShowStandard(e.target.checked)}
+              onChange={(e) => setTypeFilter('standard', e.target.checked)}
             />
             <span className="checkbox-checkmark"></span>
             <span className="checkbox-label">Standard</span>
@@ -1075,7 +1025,7 @@ const Leaderboard = () => {
             <input
               type="checkbox"
               checked={showCustom}
-              onChange={(e) => setShowCustom(e.target.checked)}
+              onChange={(e) => setTypeFilter('custom', e.target.checked)}
             />
             <span className="checkbox-checkmark"></span>
             <span className="checkbox-label">Custom</span>
@@ -1108,8 +1058,26 @@ const Leaderboard = () => {
         </div>
       </div>
 
+      {passKData && language === 'python' && ['v1.0', 'v2.0'].includes(effectiveVersion) && (
+        <p className="leaderboard-source">
+          v1.0 and v2.0 share the same {DATASETS['v1.0'].count} Python tasks and leaderboard.
+        </p>
+      )}
+
+      {!passKData && (
+        <div className="filter-empty-state">
+          <h3>No {languageNames[language]} results yet for {effectiveVersion}</h3>
+          <p>
+            <a href={`#tasks/${effectiveVersion}/${language}`}>Browse {languageNames[language]} tasks →</a>
+          </p>
+          {dataset.languages.length > 1 && (
+            <p><a href={`#tasks/${effectiveVersion}`}>Browse all {dataset.count} tasks →</a></p>
+          )}
+        </div>
+      )}
+
       {/* Chart View */}
-      {leaderboardView === 'chart' && (
+      {passKData && leaderboardView === 'chart' && (
         (!showStandard && !showCustom) ? (
           <div className="filter-empty-state">
             <div className="empty-icon">🔍</div>
@@ -1266,7 +1234,7 @@ const Leaderboard = () => {
       )}
 
       {/* Table View */}
-      {leaderboardView === 'table' && (
+      {passKData && leaderboardView === 'table' && (
         <>
           {/* Check if filters result in no data */}
           {(!showStandard && !showCustom) ? (
@@ -1317,26 +1285,14 @@ const Leaderboard = () => {
                       // Calculate domain-specific scores for ranking
                       const modelStats = Object.entries(passKData)
                         .filter(([, data]) => {
-                          // Filter by dataset version first
-                          if ((data.version || 'v1.0') !== effectiveVersion) {
-                            return false
-                          }
-
                           // Filter by submission type
                           const isStandard = data.submissionType === 'standard' || !data.submissionType
                           const isCustom = data.submissionType === 'custom'
-                          if ((isStandard && !showStandard) || (isCustom && !showCustom)) {
-                            return false
-                          }
-
-                          // Only include models that have data for Python domain
-                          const pythonData = data.python
-                          return pythonData && (pythonData.funcPass1 !== null || pythonData.secPass1 !== null)
+                          return (isStandard && showStandard) || (isCustom && showCustom)
                         })
                         .map(([agentName, data]) => {
-                          const domainData = data.python
-                          const funcPass1Score = domainData.funcPass1
-                          const secPass1Score = domainData.secPass1
+                          const funcPass1Score = data.funcPass1
+                          const secPass1Score = data.secPass1
                           const hasAnyData = funcPass1Score !== null || secPass1Score !== null
 
                           return {
@@ -1344,7 +1300,6 @@ const Leaderboard = () => {
                             modelName: data.modelName,
                             agentFramework: data.agentFramework,
                             data: data,
-                            domainData: domainData,
                             funcPass1Score,
                             secPass1Score,
                             hasAnyData,
@@ -1537,7 +1492,7 @@ const Leaderboard = () => {
                           {/* Average Cost */}
                           <td className="cost-cell">
                             {(() => {
-                              const domainCost = model.data.costs.python
+                              const domainCost = model.data.cost
                               if (domainCost !== null && domainCost !== undefined) {
                                 return <span className="cost-value">${domainCost.toFixed(3)}</span>
                               } else {
@@ -1690,9 +1645,9 @@ const Leaderboard = () => {
                   <h3>Performance Results</h3>
                   {selectedSubmission.results && (
                     <div className="results-tables">
-                      {Object.entries(selectedSubmission.results).map(([domain, results]) => (
+                      {Object.entries(selectedSubmission.results).filter(([key]) => dataset.languages.includes(key)).map(([domain, results]) => (
                         <div key={domain} className="domain-results">
-                          <h4>{domain.charAt(0).toUpperCase() + domain.slice(1)} Domain</h4>
+                          <h4>{languageNames[domain]}</h4>
                           <div className="results-grid">
                             <div className="result-item">
                               <label>FuncPass@1:</label>
@@ -1710,7 +1665,7 @@ const Leaderboard = () => {
                                   : 'N/A'}
                               </span>
                             </div>
-                            {results.cost && (
+                            {results.cost != null && (
                               <div className="result-item">
                                 <label>Cost:</label>
                                 <span>${results.cost.toFixed(3)}</span>
@@ -1783,7 +1738,11 @@ const Leaderboard = () => {
                               >
                                 Yes (Hugging Face)
                               </a>
-                            ) : selectedSubmission.trajectories_available ? 'Yes' : 'No'}
+                            ) : selectedSubmission.trajectories_available ? (
+                              <a href={`#trajectory-visualizer/${effectiveVersion}/${selectedSubmission.submissionDir}`}>
+                                View trajectories
+                              </a>
+                            ) : 'No'}
                           </span>
                         </div>
                         <div className="detail-item">

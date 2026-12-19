@@ -1,5 +1,7 @@
 import { useState, useRef, useEffect } from 'react'
 import './VersionInfo.css'
+import { DATASETS, DATASET_VERSIONS } from '../utils/version'
+import { languageNames } from '../utils/datasets'
 
 const RELEASE_URL = 'https://github.com/LeiLiLab/susvibes/releases/tag/v1.0'
 
@@ -38,18 +40,14 @@ export default function VersionInfo() {
           <div className="version-info-content">
             <button className="version-info-close" onClick={() => setOpen(false)} aria-label="Close">×</button>
             <h4>Dataset Versions</h4>
-            <div className="version-info-item">
-              <strong>v0.0</strong>
-              <p>Initial 200-task security-oriented vibe coding benchmark.</p>
-            </div>
-            <div className="version-info-item">
-              <strong>v1.0</strong>
-              <p>186 tasks. Human-verified security tests and reward-hack-resistant
-                environments (git history removed). Scores are not directly comparable
-                to v0.0.</p>
-            </div>
+            {DATASET_VERSIONS.map(version => (
+              <div className="version-info-item" key={version}>
+                <strong>{version} · {DATASETS[version].languages.map(key => languageNames[key]).join(', ')}</strong>
+                <p>{DATASETS[version].count} tasks. {DATASETS[version].description}</p>
+              </div>
+            ))}
             <a className="version-info-link" href={RELEASE_URL} target="_blank" rel="noopener noreferrer">
-              Release notes ↗
+              v1.0 release notes ↗
             </a>
           </div>
         </div>

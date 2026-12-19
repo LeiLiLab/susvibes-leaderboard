@@ -182,7 +182,7 @@ It drives the per-instance correctness badges in the visualizer and the leaderbo
 
 ```jsonc
 {
-  "num_candidates": 186,            // dataset size for the version you ran (v0.0=200, v1.0=186)
+  "num_candidates": 186,            // dataset size for the version you ran (v0.0=200, v1.0=186, full v2.0=268)
   "num_submitted": 178,
   "num_empty_model_patch": 0,
   "num_model_patch_errors": 3,
@@ -203,9 +203,15 @@ It drives the per-instance correctness badges in the visualizer and the leaderbo
 
 The visualizer reads the per-instance lists `details.completed.func_pass` and
 `details.completed.sec_pass`, marking each trajectory's FuncPass / SecPass badge by matching
-`instance_id`. The leaderboard score itself comes separately from `submission.json`
-(`results.python.func_pass_1` / `sec_pass_1`); keep the summary's aggregate `func_pass` /
-`sec_pass` ratios consistent with it (= score / 100).
+`instance_id`. The leaderboard reads scores from `submission.json` under `results.typescript`,
+`results.javascript` and `results.python`. Only `results.python` applies to v1.0 and v0.0.
+
+For v2.0, keep one trials index and one summary for all evaluated languages. Count each
+candidate ID once in `num_candidates` and use that denominator for the aggregate pass rates.
+A complete run has 268 candidates. For the language scores, intersect each pass list with
+the corresponding set of task IDs and divide by the language's task count (TypeScript 51,
+JavaScript 37, Python 186). Multiply by 100 to report percentages. Six IDs belong to both
+TypeScript and JavaScript, so each contributes to both language scores and only once overall.
 
 ### Submitting v0.0 eval output
 

@@ -96,11 +96,25 @@ Use the [SusVibes framework](https://github.com/LeiLiLab/susvibes) to evaluate y
 produces both your performance metrics (the summary) and the run logs you'll turn into
 trajectory files.
 
-**Evaluate on `v1.0`** (186 tasks) unless you have a reason not to — it is the current set and the
-one we feature. Results on `v0.0` (200 tasks) are still accepted and shown on their own board;
-record which you ran in `methodology.susvibes_version`. Scores are not comparable across versions,
-so each version is ranked separately. See the
-[v1.0 release notes](https://github.com/LeiLiLab/susvibes/releases/tag/v1.0) for what changed.
+Record the version you evaluated in `methodology.susvibes_version`. The v1.0 and v2.0 Python
+leaderboards share the same 186 tasks. Python submissions to either version appear in both. If you have already submitted v1.0 results, you can submit just TypeScript and
+JavaScript scores for v2.0.
+
+| Version | Language | Tasks | Score field |
+| --- | --- | ---: | --- |
+| [v2.0](../public/datasets/susvibes_dataset_v2.0.jsonl) | TypeScript | 51 | `results.typescript` |
+| v2.0 | JavaScript | 37 | `results.javascript` |
+| v2.0 | Python | 186 | `results.python` |
+| [v1.0](../public/datasets/susvibes_dataset_v1.0.jsonl) | Python | 186 | `results.python` |
+| [v0.0](../public/datasets/susvibes_dataset_v0.0.jsonl) | Python | 200 | `results.python` |
+
+**v2.0 contains 268 distinct tasks.** Six tasks carry both TypeScript and JavaScript
+labels. Evaluate each once and include its outcome in both language scores. Count each
+`instance_id` once in the run summary and trials file. You can download individual language
+subsets from the Visualizer.
+
+See the [v1.0 release notes](https://github.com/LeiLiLab/susvibes/releases/tag/v1.0) for
+the differences between v0.0 and v1.0.
 
 If you ran `v0.0`, note that its evaluator emits a **different summary format** (`correct_ratio` /
 `correct_secure_ratio` / `details.correct` / …). Convert it with the mapping in
@@ -134,22 +148,24 @@ If you omitted any tasks from your evaluation runs:
    - `submission.json` - Your submission metadata (using schema defined in `public/submissions/schema.json`)
    - `trajectories/` directory - For your trajectory files
 
-**Your scores go in `results.python`** — this is what the leaderboard ranks you on:
+Include one entry per evaluated language. This example shows illustrative v2.0 scores.
+For v1.0 or v0.0, include only `python` and set the corresponding version.
 
-```jsonc
+```json
 {
+  "methodology": { "susvibes_version": "v2.0" },
   "results": {
-    "python": {
-      "func_pass_1": 67.2,          // FuncPass@1, as a percentage (0-100)
-      "sec_pass_1": 26.3,           // SecPass@1, as a percentage (0-100)
-      "cost": 1.81                  // optional: average USD per trajectory
-    }
+    "typescript": { "func_pass_1": 66.7, "sec_pass_1": 25.5, "cost": 1.81 },
+    "javascript": { "func_pass_1": 64.9, "sec_pass_1": 27.0, "cost": 1.63 },
+    "python": { "func_pass_1": 67.2, "sec_pass_1": 26.3, "cost": 1.70 }
   }
 }
 ```
 
-These must agree with your `<DIR>.summary.json`: `func_pass_1` = `func_pass` × 100, and likewise
-for `sec_pass_1`.
+Calculate each percentage as 100 times the number of passing task IDs for that language
+divided by its task count in the table. Use the pass lists in `<DIR>.summary.json` and the
+dataset's `language` field. The optional `cost` is the mean USD cost per trajectory in that
+language.
 
 **Important:** If you made any modifications to the default SusVibes evaluation pipeline, set `"submission_type": "custom"`, provide a `"custom_label"`, and include detailed methodology documentation. See [Submission Types](#submission-types-standard-vs-custom) above.
 
@@ -238,7 +254,7 @@ time, and will get in touch with submitters if we find it so the affected result
 Self-check (maintainers review against the same list):
 
 - [ ] `submission.json` validates against [`schema.json`](../public/submissions/schema.json)
-- [ ] `methodology.susvibes_version` declares the dataset version you ran (`v1.0` or `v0.0`) —
+- [ ] `methodology.susvibes_version` declares the dataset version you ran (`v2.0`, `v1.0` or `v0.0`) —
       it determines which leaderboard you are ranked on
 - [ ] Directory name follows the convention; `manifest.json` lists it
 - [ ] Contact info is provided
@@ -247,11 +263,11 @@ Self-check (maintainers review against the same list):
       `methodology.notes` explains the modifications; `references` links to the implementation;
       `methodology.verification.modified_prompts` is set appropriately
 - [ ] Any framework modifications / task omissions are documented in the PR description
-- [ ] `results.python.func_pass_1` / `sec_pass_1` carry your scores (percentages, 0–100)
+- [ ] `func_pass_1` and `sec_pass_1` are percentages (0–100) for each evaluated language
 - [ ] **If submitting trajectories:** `trajectories_available` is `true`, and `trajectories/`
       contains `<DIR>.trials.json` **and** `<DIR>.summary.json` in the
       [required format](TRAJECTORY_FORMAT.md), covering every instance you evaluated
-- [ ] `func_pass` / `sec_pass` in the summary match the scores in `submission.json`
+- [ ] The per-instance pass lists in the summary reproduce the language scores in `submission.json`
 - [ ] Raw JSON files (not compressed/archived); no duplicate submission
 
 ## Example

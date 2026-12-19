@@ -39,3 +39,19 @@ export function loadFullDataset(baseUrl, version) {
     return text.trim().split('\n').filter(Boolean).map(JSON.parse)
   })
 }
+
+// Python releases use a string. TS/JS tasks may list both languages.
+export const languageNames = {
+  python: 'Python',
+  typescript: 'TypeScript',
+  javascript: 'JavaScript'
+}
+
+export function taskLanguages(language) {
+  const values = Array.isArray(language) ? language : [language]
+  return values.filter(Boolean).map(value => value.toLowerCase())
+}
+
+export function taskLanguageLabel(language) {
+  return taskLanguages(language).map(key => languageNames[key] || key).join(' / ')
+}

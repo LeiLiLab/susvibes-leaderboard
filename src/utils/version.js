@@ -10,3 +10,33 @@ export function sortVersionsDesc(list) {
     return 0
   })
 }
+
+// Datasets can be browsed before anyone submits scores or trajectories.
+export const DATASETS = {
+  'v2.0': {
+    languages: ['typescript', 'javascript', 'python'], count: 268,
+    inherits: { python: 'v1.0' },
+    description: 'Adds 82 TypeScript and JavaScript tasks to the 186 Python tasks from v1.0. Both versions share one Python ranking.'
+  },
+  'v1.0': {
+    languages: ['python'], count: 186,
+    description: 'Includes human-verified security tests and removes Git history from the environment.'
+  },
+  'v0.0': {
+    languages: ['python'], count: 200,
+    description: 'The original SusVibes benchmark.'
+  }
+}
+
+export const DATASET_VERSIONS = sortVersionsDesc(Object.keys(DATASETS))
+
+// Keep the original submission version and files when a task set is reused.
+export function submissionLanguages(submission, version) {
+  const source = submission.methodology?.susvibes_version || 'v1.0'
+  const sourceDataset = DATASETS[source]
+  const target = DATASETS[version]
+  return target.languages.filter(key =>
+    sourceDataset?.languages.includes(key) && submission.results?.[key] &&
+    (sourceDataset.inherits?.[key] ?? source) === (target.inherits?.[key] ?? version)
+  )
+}
