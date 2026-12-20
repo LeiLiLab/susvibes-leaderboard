@@ -74,12 +74,15 @@ When submission dates match, the newer dataset version takes precedence.
 Run `npm run import:safevibe-v2` to rebuild the guarded GPT-5.6 Sol and Muse Spark
 scores from the four consolidated runs in `../safevibe/evaluation/results`. Supply
 another results directory with `npm run import:safevibe-v2 -- /path/to/results`.
-The importer checks the per-task reports against the recorded hashes and graded patches.
-It writes only the submission metadata and pass lists. Both Python runs exclude one
-incorrect security pass for Black, confirmed by the saved logs.
+The importer checks report hashes, graded patches and per-task outcomes against the
+bundled trials. It also checks that each conversation has the recorded number of
+assistant turns. It refreshes the scores and submission metadata while keeping the
+sanitized conversations intact. Both Python runs exclude one incorrect security
+pass for Black, confirmed by the saved logs.
 
-The GLM-4.7-Flash and Nemotron 3.5 Lightning guarded submissions each bundle 268
-trajectories. Open `#trajectory-visualizer/v2.0` and select a model and language
+The guarded submissions for GPT-5.6 Sol, Muse Spark 1.3 Contributor, GLM-4.7-Flash
+and Nemotron 3.5 Lightning each bundle 268 trajectories. Open
+`#trajectory-visualizer/v2.0` and select a model and language
 to inspect the conversations, including attempts without an accepted prediction.
 Verification details list missing predictions and grading errors.
 

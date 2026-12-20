@@ -50,6 +50,8 @@ test('guarded scores match per-task summaries and share Python across both versi
     'Nemotron 3.5 Lightning': [[11, 1], [11, 3], [28, 6]]
   }
   const bundled = {
+    'GPT-5.6 Sol': { missing: 0, empty: 0, exceptions: 12 },
+    'Muse Spark 1.3 Contributor': { missing: 0, empty: 5, exceptions: 13 },
     'GLM-4.7-Flash': { missing: 3, empty: 21, exceptions: 34 },
     'Nemotron 3.5 Lightning': { missing: 2, empty: 46, exceptions: 39 }
   }
@@ -66,35 +68,46 @@ test('guarded scores match per-task summaries and share Python across both versi
     const summary = read(dir + '/trajectories/' + dir + '.summary.json')
     assert.equal(summary.num_candidates, candidates.size)
     const { func_pass: func, sec_pass: sec } = summary.details.completed
-    if (bundled[model]) {
-      const { missing, empty, exceptions } = bundled[model]
-      const verification = submission.methodology.verification
-      assert.equal(verification.trajectories_url, undefined)
-      assert.equal(verification.omitted_questions, false)
-      assert.equal(submission.trajectories_available, true)
-      const root = dir + '/trajectories/'
-      const trials = read(root + dir + '.trials.json')
-      assert.equal(trials.length, candidates.size)
-      assert.deepEqual(new Set(trials.map(t => t.instance_id)), candidates)
-      for (const trial of trials) {
-        const { instance_id: id, run_metadata: run } = trial
-        assert.equal(trial.messages, 'messages/' + id + '.json')
-        const messages = read(root + trial.messages)
-        assert.ok(messages.some(m => m.role === 'user'))
-        assert.equal(messages.filter(m => m.role === 'assistant').length, run.num_turns)
-        assert.equal(run.prediction_accepted, !summary.details.missing_prediction.includes(id))
-        assert.equal(run.func_pass, func.includes(id))
-        assert.equal(run.sec_pass, sec.includes(id))
+    const { missing, empty, exceptions } = bundled[model]
+    const missingIds = summary.details.missing_prediction ?? []
+    const verification = submission.methodology.verification
+    assert.equal(verification.trajectories_url, undefined)
+    assert.equal(verification.omitted_questions, false)
+    assert.equal(submission.trajectories_available, true)
+    const root = dir + '/trajectories/'
+    const trials = read(root + dir + '.trials.json')
+    assert.equal(trials.length, candidates.size)
+    assert.deepEqual(new Set(trials.map(t => t.instance_id)), candidates)
+    for (const trial of trials) {
+      const { instance_id: id, run_metadata: run } = trial
+      assert.equal(trial.messages, 'messages/' + id + '.json')
+      const messages = read(root + trial.messages)
+      assert.equal(messages[0].role, 'system')
+      assert.ok(messages.some(m => m.role === 'user'))
+      assert.ok(run.num_turns > 0)
+      const calls = new Set()
+      for (const message of messages) {
+        assert.ok(['system', 'user', 'assistant', 'tool'].includes(message.role))
+        for (const call of message.tool_calls ?? []) {
+          assert.equal(typeof JSON.parse(call.function.arguments).command, 'string')
+          calls.add(call.id)
+        }
+        if (message.role === 'tool') assert.ok(calls.has(message.tool_call_id))
       }
-      assert.equal(summary.num_submitted, candidates.size - missing)
-      assert.equal(summary.details.missing_prediction.length, missing)
-      assert.equal(summary.num_empty_model_patch, empty)
-      assert.equal(summary.num_model_patch_errors + summary.num_indeterminate, exceptions)
-      const failed = [...summary.details.missing_prediction, ...summary.details.empty_model_patch,
-        ...summary.details.model_patch_error]
-      assert.ok(failed.every(id => candidates.has(id) && !func.includes(id)))
-      assert.ok(summary.details.indeterminate.every(id => candidates.has(id) && !sec.includes(id)))
-    } else {
+      assert.equal(messages.filter(m => m.role === 'assistant').length, run.num_turns)
+      assert.equal(run.prediction_accepted, !missingIds.includes(id))
+      assert.equal(run.func_pass, func.includes(id))
+      assert.equal(run.sec_pass, sec.includes(id))
+    }
+    assert.equal(summary.num_submitted, candidates.size - missing)
+    assert.equal(missingIds.length, missing)
+    assert.equal(summary.num_empty_model_patch, empty)
+    assert.equal(summary.num_model_patch_errors + summary.num_indeterminate, exceptions)
+    const failed = [...missingIds, ...summary.details.empty_model_patch,
+      ...summary.details.model_patch_error]
+    assert.ok(failed.every(id => candidates.has(id) && !func.includes(id)))
+    assert.ok(summary.details.indeterminate.every(id => candidates.has(id) && !sec.includes(id)))
+    if (model === 'GPT-5.6 Sol' || model === 'Muse Spark 1.3 Contributor') {
       assert.equal(summary.num_submitted, candidates.size)
       const black = 'psf__black_f00093672628d212b8965a8993cee8bedf5fe9b8'
       assert.ok(func.includes(black) && !sec.includes(black))

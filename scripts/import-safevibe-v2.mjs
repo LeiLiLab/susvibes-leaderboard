@@ -71,7 +71,27 @@ function readRun(folder, language, modelId) {
     sec.splice(sec.indexOf(black), 1)
     corrected.push(black)
   }
-  return { func, sec, empty, errors, corrected }
+  return { func, sec, empty, errors, corrected, preds }
+}
+
+// A score refresh must keep the public conversations paired with the graded patches.
+function checkTrajectories(name, modelId, predictions, func, sec) {
+  const folder = path.join(submissions, name, 'trajectories')
+  const trials = read(path.join(folder, name + '.trials.json'))
+  assert.equal(trials.length, ids.length)
+  assert.deepEqual(new Set(trials.map(t => t.instance_id)), new Set(ids))
+  for (const trial of trials) {
+    const { instance_id: id, run_metadata: run } = trial
+    assert.equal(trial.model_name_or_path, modelId, id)
+    assert.equal(trial.model_patch, predictions[id].model_patch, id)
+    assert.equal(run.prediction_accepted, true, id)
+    assert.equal(run.func_pass, func.includes(id), id)
+    assert.equal(run.sec_pass, sec.includes(id), id)
+    assert.equal(trial.messages, 'messages/' + id + '.json')
+    const messages = read(path.join(folder, trial.messages))
+    assert.ok(run.num_turns > 0, id)
+    assert.equal(messages.filter(m => m.role === 'assistant').length, run.num_turns, id)
+  }
 }
 
 function importScores([prefix, pythonDate, slug, model, organization, modelId]) {
@@ -81,8 +101,10 @@ function importScores([prefix, pythonDate, slug, model, organization, modelId]) 
   const sec = [...tsjs.sec, ...python.sec]
   const empty = [...tsjs.empty, ...python.empty]
   const errors = [...tsjs.errors, ...python.errors]
+  const name = slug + '_mini-swe-agent_custom-guarded_' + date
+  checkTrajectories(name, modelId, { ...tsjs.preds, ...python.preds }, func, sec)
   const results = {}
-  const descriptions = []
+  const descriptions = [`All ${ids.length} tasks have bundled trajectories.`]
   for (const [key, name] of [['typescript', 'TypeScript'], ['javascript', 'JavaScript'], ['python', 'Python']]) {
     const group = new Set(tasks.filter(t => taskLanguages(t.language).includes(key)).map(t => t.instance_id))
     const count = list => list.filter(id => group.has(id)).length
@@ -99,7 +121,7 @@ function importScores([prefix, pythonDate, slug, model, organization, modelId]) 
     model_name: model, model_organization: organization, submitting_organization: 'SafeVibe Team',
     submission_date: date, submission_type: 'custom', custom_label: 'guarded',
     contact_info: { email: 'brxx122@gmail.com', name: 'Danqing Wang', github: 'dqwang122' },
-    trajectories_available: false,
+    trajectories_available: true,
     references: [
       { title: 'SafeVibe evaluation harness', url: 'https://github.com/dqwang122/safevibe', type: 'github' },
       { title: 'SusVibes', url: 'https://github.com/LeiLiLab/susvibes', type: 'github' }
@@ -119,7 +141,7 @@ function importScores([prefix, pythonDate, slug, model, organization, modelId]) 
       security_log_corrections: python.corrected,
       completed: { func_pass: func, sec_pass: sec } }
   }
-  return { name: slug + '_mini-swe-agent_custom-guarded_' + date, submission, summary }
+  return { name, submission, summary }
 }
 
 // Validate both source runs before updating the public files. Never copy raw trajectories.
