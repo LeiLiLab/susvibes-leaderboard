@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect } from 'react'
+import './ImageLightbox.css'
 
 /**
  * ImageLightbox – click-to-expand overlay for blog images.
@@ -6,8 +7,7 @@ import { useState, useEffect, useCallback } from 'react'
  * Usage: wrap any <img> you want expandable:
  *   <ImageLightbox src={url} alt="..." className="..." />
  *
- * Or use the standalone <Lightbox> overlay + the useLightbox() hook
- * to make *all* images inside a container expandable via event delegation.
+ * The blog uses the standalone <Lightbox> overlay for its delegated image clicks.
  */
 
 /* ── Standalone controlled overlay ───────────────────────────────── */
@@ -32,7 +32,7 @@ export function Lightbox({ src, alt, onClose }) {
   return (
     <div className="lightbox-overlay" onClick={onClose}>
       <button className="lightbox-close" onClick={onClose} aria-label="Close">
-        <i className="fas fa-times" />
+        ×
       </button>
       <img
         src={src}
@@ -42,27 +42,6 @@ export function Lightbox({ src, alt, onClose }) {
       />
     </div>
   )
-}
-
-/* ── Hook: event-delegation lightbox for a container ref ─────────── */
-export function useLightbox() {
-  const [lightbox, setLightbox] = useState({ src: null, alt: null })
-
-  const openFromEvent = useCallback((e) => {
-    const img = e.target.closest('img')
-    if (!img) return
-    // Skip tiny icons / decorative images
-    if (img.naturalWidth < 80 || img.closest('.lightbox-overlay')) return
-    setLightbox({ src: img.src, alt: img.alt })
-  }, [])
-
-  const close = useCallback(() => setLightbox({ src: null, alt: null }), [])
-
-  const overlay = lightbox.src ? (
-    <Lightbox src={lightbox.src} alt={lightbox.alt} onClose={close} />
-  ) : null
-
-  return { onClick: openFromEvent, overlay }
 }
 
 export default function ImageLightbox({ src, alt, className, style, ...rest }) {

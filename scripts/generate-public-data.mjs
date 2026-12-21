@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,6 +17,33 @@ function writeJson(filePath, value, pretty = false) {
     filePath,
     `${JSON.stringify(value, null, pretty ? 2 : undefined)}\n`
   )
+}
+
+// Walk the mainline so a PR counts when it landed, even if its commits are older.
+// Compare membership rather than lines to ignore manifest reordering and edits.
+export function latestSubmissionMerge(root) {
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  if (!fs.existsSync(path.join(root, '.git')) || git('rev-parse', '--is-shallow-repository') === 'true') {
+    return null
+  }
+
+  const manifest = 'public/submissions/manifest.json'
+  const main = git('for-each-ref', '--count=1', '--format=%(refname)', 'refs/heads/main', 'refs/remotes/origin/main')
+  const history = git('log', '--first-parent', '--format=%H %cI', main || 'HEAD', '--', manifest)
+  let batch
+  let active
+  for (const line of history.split('\n').filter(Boolean)) {
+    const [commit, committed_at] = line.split(' ')
+    const { submissions } = JSON.parse(git('show', `${commit}:${manifest}`))
+    const dirs = new Set(submissions)
+    active ??= dirs
+    if (batch) {
+      const added = batch.submissions.filter(dir => active.has(dir) && !dirs.has(dir))
+      if (added.length) return { ...batch, submissions: added }
+    }
+    batch = { commit, committed_at, submissions }
+  }
+  return batch && { ...batch, submissions: batch.submissions.filter(dir => active.has(dir)) }
 }
 
 function generateSubmissionIndex() {
@@ -74,6 +102,9 @@ function generateDatasetMetadata() {
 }
 
 export function generatePublicData() {
+  // Keep the checked-in snapshot for source archives and shallow clones.
+  const latest = latestSubmissionMerge(repoRoot)
+  if (latest) writeJson(path.join(repoRoot, 'src/data/latestSubmissions.json'), latest, true)
   const submissionCount = generateSubmissionIndex()
   const datasets = generateDatasetMetadata()
 

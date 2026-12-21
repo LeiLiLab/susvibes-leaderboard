@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useCallback } from 'react'
 import './BlogContent.css'
 import '../assets/css/bulma-scoped.css'
 import '../assets/css/custom.css'
@@ -7,9 +7,30 @@ import ExploitViewer from './ExploitViewer'
 import HeatmapToggle from './HeatmapToggle'
 import CategorySecurityChart from './CategorySecurityChart'
 import ScrollAnimatedSection from './ScrollAnimatedSection'
-import { useLightbox } from './ImageLightbox'
+import { Lightbox } from './ImageLightbox'
 
 const BASE = import.meta.env.BASE_URL
+
+/* ── Hook: event-delegation lightbox for a container ref ─────────── */
+function useLightbox() {
+  const [lightbox, setLightbox] = useState({ src: null, alt: null })
+
+  const openFromEvent = useCallback((e) => {
+    const img = e.target.closest('img')
+    if (!img) return
+    // Skip tiny icons / decorative images
+    if (img.naturalWidth < 80 || img.closest('.lightbox-overlay')) return
+    setLightbox({ src: img.src, alt: img.alt })
+  }, [])
+
+  const close = useCallback(() => setLightbox({ src: null, alt: null }), [])
+
+  const overlay = lightbox.src ? (
+    <Lightbox src={lightbox.src} alt={lightbox.alt} onClose={close} />
+  ) : null
+
+  return { onClick: openFromEvent, overlay }
+}
 
 /* ── Animated counter hook ───────────────────────────────────────── */
 function useAnimatedCounter(target, decimals, trigger) {
@@ -137,6 +158,9 @@ export default function BlogContent() {
 
   return (
     <div className="blog-content" onClick={handleImageClick}>
+      <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Google+Sans&display=swap" />
+      <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" />
+      <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/jpswalsh/academicons@1/css/academicons.min.css" />
       {lightboxOverlay}
       {/* ── Blog Hero ────────────────────────────────────────────── */}
       <section className="blog-hero">

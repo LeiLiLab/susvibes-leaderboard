@@ -15,6 +15,7 @@ export function sortVersionsDesc(list) {
 export const DATASETS = {
   'v2.0': {
     languages: ['typescript', 'javascript', 'python'], count: 268,
+    leaderboardDefault: 'python',
     inherits: { python: 'v1.0' },
     description: 'Adds 82 TypeScript and JavaScript tasks to the 186 Python tasks from v1.0. Both versions share one Python ranking.'
   },
@@ -29,6 +30,12 @@ export const DATASETS = {
 }
 
 export const DATASET_VERSIONS = sortVersionsDesc(Object.keys(DATASETS))
+
+export function defaultLeaderboardLanguage(version, boards) {
+  const { languages, leaderboardDefault = languages[0] } = DATASETS[version]
+  if (boards?.[leaderboardDefault]) return leaderboardDefault
+  return languages.find(key => boards?.[key]) ?? leaderboardDefault
+}
 
 // Keep the original submission version and files when a task set is reused.
 export function submissionLanguages(submission, version) {

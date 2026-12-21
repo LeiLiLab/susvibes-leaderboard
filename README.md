@@ -2,6 +2,24 @@
 
 **Live site:** https://leililab.github.io/susvibes-leaderboard/
 
+The shared header links two projects. The SusVibes overview includes the full
+leaderboard below the introduction. Link to `#leaderboard` to jump to the results.
+[AuraForge](auraforge/index.html) has a separate
+page at `/auraforge/` for the [AuraGym training set](https://huggingface.co/datasets/dqwang122/AuraGym).
+The page describes how tasks are built and compares language, repository and CWE
+coverage across the generated and human-written test variants. Run
+`node scripts/summarize-auragym.mjs /path/to/AuraGym` on the
+[release snapshot](https://huggingface.co/datasets/dqwang122/AuraGym/tree/b6b0bf3f625311bca92c7589395fbbbfedf4ee44)
+to refresh `src/data/auragym.json`. The summary includes aggregate counts and the
+five case IDs. The script checks that each case has the same unique `instance_id`
+in the human and synthetic collections.
+The security test comparison in `src/AuraForge.jsx` uses collection-wide averages from
+[Table 7](https://arxiv.org/html/2610.00850v1#A4.T7) and paired recall and false positive
+rates on 347 tasks from [Table 2](https://arxiv.org/html/2610.00850v1#S5.T2).
+The Markdown example and four expandable cases pair AuraGym tasks by instance ID
+across both collections. The CWE labels come from the release and the verdicts
+on agent solutions come from [Appendix F.6](https://arxiv.org/html/2610.00850v1#A6.SS6).
+
 ## 🚀 Quick Start
 
 ### Prerequisites
@@ -61,8 +79,16 @@ process** (standard vs custom submissions, naming, the review checklist).
 Open `#tasks/v2.0` for all 268 tasks or append `/typescript`, `/javascript` or `/python` to
 browse and download one language. The six dual-labeled tasks appear in both the 51 TypeScript
 and 37 JavaScript tasks. The full dataset counts each ID once. The leaderboard opens on
-the newest version with scores. Standard and Custom are both selected by default.
-Each language keeps its own filter selections until you leave the leaderboard or reload.
+the newest version with scores. In v2.0, Python is selected by default.
+Standard and Custom are both selected by default.
+Each language keeps its own filters while you move between the introduction
+and the leaderboard. Opening another page or reloading resets the filters.
+
+The leaderboard and trajectory viewer mark the most recently merged batch of results
+as `NEW`. During `npm run generate:data`, the build walks the first-parent history of
+`main` to find the latest commit that added entries to the submission manifest.
+Reordering entries or editing existing results leaves the badges unchanged.
+Shallow clones and source archives reuse `src/data/latestSubmissions.json`.
 
 The v2.0 JSONL combines the archived `public/datasets/susvibes_dataset_v1.0.jsonl`
 (186 Python tasks) with `datasets/default/susvibes_tsjs.82.jsonl` from the SusVibes repository
@@ -100,7 +126,7 @@ src/
 │   ├── BlogContent.jsx          #   interactive paper/blog page
 │   └── ...                      #   Carousel, ExploitViewer, VulnerabilityGame, etc.
 ├── assets/                      # logos, css
-├── App.jsx                      # app shell + hash routing (home/blog/leaderboard/visualizer)
+├── App.jsx                      # overview with leaderboard, blog and visualizer routes
 └── main.jsx                     # entry point
 
 public/

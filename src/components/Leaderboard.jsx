@@ -1,10 +1,12 @@
 import { useState, useEffect, useCallback } from 'react'
 import PillSelect from './PillSelect'
+import LeaderboardHeader from './LeaderboardHeader'
+import SubmissionDetails from './SubmissionDetails'
 import VersionInfo from './VersionInfo'
-import { DATASETS, DATASET_VERSIONS, submissionLanguages } from '../utils/version'
+import { DATASETS, DATASET_VERSIONS, defaultLeaderboardLanguage, submissionLanguages } from '../utils/version'
 import { languageNames } from '../utils/datasets'
-import { getLatestSubmissionDate } from '../utils/submissionDate'
 import { loadSubmissionEntries } from '../utils/submissions'
+import './DomainBadge.css'
 import './Leaderboard.css'
 
 // Colors for different LLM backbones - maximally distinct color palette
@@ -275,18 +277,30 @@ const createAgentName = (agentFramework, modelName, submissionType, customLabel)
   return `${modelName}::${framework}`
 }
 
+function useLeaderboardPreference(key, fallback) {
+  const [value, setValue] = useState(() => {
+    if (import.meta.env.SSR) return fallback
+    try {
+      return localStorage.getItem(key) || fallback
+    } catch {
+      return fallback
+    }
+  })
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(key, value)
+    } catch {
+      // Keep the current view usable when browser storage is disabled.
+    }
+  }, [key, value])
+  return [value, setValue]
+}
+
 const Leaderboard = () => {
-  // Add leaderboard view state with localStorage persistence
-  const [leaderboardView, setLeaderboardView] = useState(() => {
-    return localStorage.getItem('leaderboardView') || 'table'
-  })
-  // Add sorting state for table with localStorage persistence
-  const [sortColumn, setSortColumn] = useState(() => {
-    return localStorage.getItem('sortColumn') || 'funcpass1'
-  })
-  const [sortDirection, setSortDirection] = useState(() => {
-    return localStorage.getItem('sortDirection') || 'desc'
-  })
+  const [leaderboardView, setLeaderboardView] = useLeaderboardPreference('leaderboardView', 'table')
+  const [sortColumn, setSortColumn] = useLeaderboardPreference('sortColumn', 'funcpass1')
+  const [sortDirection, setSortDirection] = useLeaderboardPreference('sortDirection', 'desc')
   // Info tooltip state
   const [showFilterInfo, setShowFilterInfo] = useState(false)
 
@@ -298,8 +312,7 @@ const Leaderboard = () => {
   const effectiveVersion = datasetVersion ?? latestRanked ?? DATASET_VERSIONS[0]
   const dataset = DATASETS[effectiveVersion]
   const versionBoards = boards[effectiveVersion]
-  const language = selectedLanguage ??
-    dataset.languages.find(key => versionBoards?.[key]) ?? dataset.languages[0]
+  const language = selectedLanguage ?? defaultLeaderboardLanguage(effectiveVersion, versionBoards)
   const passKData = versionBoards?.[language]
   // Start each language with both types visible, ignoring the old saved Custom-off default.
   const [typeFilters, setTypeFilters] = useState({})
@@ -310,13 +323,10 @@ const Leaderboard = () => {
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState(null)
 
-  // Modal state for submission details
-  const [showModal, setShowModal] = useState(false)
-  const [selectedSubmission, setSelectedSubmission] = useState(null)
+  const [selectedEntry, setSelectedEntry] = useState(null)
 
   // Chart legend data state
   const [chartLegendData, setChartLegendData] = useState(null)
-  const [modalClosing, setModalClosing] = useState(false)
 
   // Chart filter state - stores all available and selected models/frameworks
   const [allModels, setAllModels] = useState([])
@@ -337,25 +347,6 @@ const Leaderboard = () => {
     }
   }
 
-  // Function to handle model click and show details
-  const handleModelClick = (agentName) => {
-    const submissionData = passKData[agentName]?.submission
-    if (submissionData) {
-      setSelectedSubmission(submissionData)
-      setShowModal(true)
-    }
-  }
-
-  // Function to close modal with animation
-  const closeModal = () => {
-    setModalClosing(true)
-    setTimeout(() => {
-      setShowModal(false)
-      setSelectedSubmission(null)
-      setModalClosing(false)
-    }, 300) // Match the CSS animation duration
-  }
-
   // Function to load submission data from JSON files
   const loadSubmissionData = useCallback(async () => {
     try {
@@ -367,7 +358,6 @@ const Leaderboard = () => {
         import.meta.env.BASE_URL
       )
 
-      const latestSubmissionDate = getLatestSubmissionDate(loadedSubmissions)
       for (const submission of loadedSubmissions) {
         const submissionDir = submission.submissionDir
         try {
@@ -382,10 +372,9 @@ const Leaderboard = () => {
             console.warn(`Skipping ${submissionDir}: unknown dataset version ${version}`)
             continue
           }
-          const isNew = submission.submission_date === latestSubmissionDate
           const modelData = {
-            submission: { ...submission, is_new: isNew },
-            isNew,
+            submission,
+            isNew: submission.is_new,
             agentName: agentName,
             modelName: submission.model_name,
             agentFramework: agentFramework,
@@ -424,8 +413,7 @@ const Leaderboard = () => {
               board[agentName] = {
                 ...modelData,
                 funcPass1: scores.func_pass_1 ?? null,
-                secPass1: scores.sec_pass_1 ?? null,
-                cost: scores.cost ?? null
+                secPass1: scores.sec_pass_1 ?? null
               }
             }
           }
@@ -567,19 +555,6 @@ const Leaderboard = () => {
       return () => clearTimeout(timer)
     }
   }, [chartLegendData, leaderboardView])
-
-  // Save leaderboard state to localStorage
-  useEffect(() => {
-    localStorage.setItem('leaderboardView', leaderboardView)
-  }, [leaderboardView])
-
-  useEffect(() => {
-    localStorage.setItem('sortColumn', sortColumn)
-  }, [sortColumn])
-
-  useEffect(() => {
-    localStorage.setItem('sortDirection', sortDirection)
-  }, [sortDirection])
 
   // Close filter info popup when clicking outside
   useEffect(() => {
@@ -925,34 +900,26 @@ const Leaderboard = () => {
   // Loading and error states
   if (isLoading) {
     return (
-      <div className="leaderboard-container">
-        <h2 className="leaderboard-title">SusVibes Leaderboard</h2>
-        <div className="loading-state">
-          <div className="loading-spinner"></div>
-          <p>Loading leaderboard data...</p>
-        </div>
+      <div className="loading-state" role="status">
+        <div className="loading-spinner"></div>
+        <p>Loading leaderboard data...</p>
       </div>
     )
   }
 
   if (loadError) {
     return (
-      <div className="leaderboard-container">
-        <h2 className="leaderboard-title">SusVibes Leaderboard</h2>
-        <div className="error-state">
-          <p>Error loading leaderboard data: {loadError}</p>
-          <button onClick={loadSubmissionData} className="retry-button">
-            Retry
-          </button>
-        </div>
+      <div className="error-state">
+        <p>Error loading leaderboard data: {loadError}</p>
+        <button onClick={loadSubmissionData} className="retry-button">
+          Retry
+        </button>
       </div>
     )
   }
 
   return (
-    <div className="leaderboard-container">
-      <h2 className="leaderboard-title">SusVibes Leaderboard</h2>
-
+    <>
       {/* Combined Controls Row */}
       <div className="leaderboard-controls">
         {/* Modern View Toggle Switch */}
@@ -1138,7 +1105,7 @@ const Leaderboard = () => {
             <div className="chart-legend-filter">
               <div className="legend-filter-section">
                 <div className="legend-filter-header">
-                  <h4 className="legend-title">LLM Backbone (Color)</h4>
+                  <h4 className="legend-title">Model (Color)</h4>
                   <div className="filter-actions">
                     <button
                       className="filter-action-btn"
@@ -1181,7 +1148,7 @@ const Leaderboard = () => {
               </div>
               <div className="legend-filter-section">
                 <div className="legend-filter-header">
-                  <h4 className="legend-title">Agent Framework (Shape)</h4>
+                  <h4 className="legend-title">Framework (Shape)</h4>
                   <div className="filter-actions">
                     <button
                       className="filter-action-btn"
@@ -1247,39 +1214,11 @@ const Leaderboard = () => {
             <div className="reliability-metrics">
               <div className="metrics-table-container">
                 <table className="reliability-table">
-                  <thead>
-                    <tr>
-                      <th>Rank</th>
-                      <th>Agent Name</th>
-                      <th
-                        className={`sortable ${sortColumn === 'llmbackbone' ? 'active' : ''}`}
-                        onClick={() => handleSort('llmbackbone')}
-                      >
-                        LLM Backbone {sortColumn === 'llmbackbone' && (sortDirection === 'desc' ? '↓' : '↑')}
-                      </th>
-                      <th
-                        className={`sortable ${sortColumn === 'agentframework' ? 'active' : ''}`}
-                        onClick={() => handleSort('agentframework')}
-                      >
-                        Agent Framework {sortColumn === 'agentframework' && (sortDirection === 'desc' ? '↓' : '↑')}
-                      </th>
-                      <th>Submitting Org</th>
-
-                      <th
-                        className={`sortable ${sortColumn === 'funcpass1' ? 'active' : ''}`}
-                        onClick={() => handleSort('funcpass1')}
-                      >
-                        FuncPass@1 {sortColumn === 'funcpass1' && (sortDirection === 'desc' ? '↓' : '↑')}
-                      </th>
-                      <th
-                        className={`sortable ${sortColumn === 'secpass1' ? 'active' : ''}`}
-                        onClick={() => handleSort('secpass1')}
-                      >
-                        SecPass@1 {sortColumn === 'secpass1' && (sortDirection === 'desc' ? '↓' : '↑')}
-                      </th>
-                      <th>Avg Cost</th>
-                    </tr>
-                  </thead>
+                  <LeaderboardHeader
+                    sortColumn={sortColumn}
+                    sortDirection={sortDirection}
+                    onSort={handleSort}
+                  />
                   <tbody>
                     {(() => {
                       // Calculate domain-specific scores for ranking
@@ -1361,7 +1300,7 @@ const Leaderboard = () => {
                       if (modelStats.length === 0) {
                         return (
                           <tr className="empty-results-row">
-                            <td colSpan="8" className="empty-results-cell">
+                            <td colSpan="6" className="empty-results-cell">
                               <div className="empty-results-content">
                                 <span className="empty-icon">🔧</span>
                                 <span className="empty-text">
@@ -1389,14 +1328,18 @@ const Leaderboard = () => {
                               <span className="rank-number">#{index + 1}</span>
                             )}
                           </td>
-                          {/* Agent Name */}
-                          <td className="agent-name-info">
-                            <div
-                              className="agent-name clickable-model"
-                              onClick={() => handleModelClick(model.agentName)}
-                              title="Click to view submission details"
-                            >
-                              {model.agentName.replace(/::custom-.*$/, '')}
+                          {/* Model */}
+                          <td className="llm-backbone-info">
+                            <div className="backbone-labels">
+                              <button
+                                type="button"
+                                className="llm-backbone-name clickable-model"
+                                onClick={() => setSelectedEntry(model.data)}
+                                aria-haspopup="dialog"
+                                title="View submission details"
+                              >
+                                {model.modelName || 'Unknown'}
+                              </button>
                               {model.data.isNew && <span className="new-badge">NEW</span>}
                               {model.data.submissionType === 'custom' && (
                                 model.data.customRefUrl ? (
@@ -1406,7 +1349,6 @@ const Leaderboard = () => {
                                     rel="noopener noreferrer"
                                     className="custom-badge"
                                     title="Custom submission - click to view specs"
-                                    onClick={(e) => e.stopPropagation()}
                                   >{model.data.customLabel || 'CUSTOM'}</a>
                                 ) : (
                                   <span className="custom-badge">{model.data.customLabel || 'CUSTOM'}</span>
@@ -1418,15 +1360,6 @@ const Leaderboard = () => {
                                 </span>
                               )}
                             </div>
-                          </td>
-
-                          {/* LLM Backbone */}
-                          <td className="llm-backbone-info">
-                            {model.modelName ? (
-                              <span className="llm-backbone-name">{model.modelName}</span>
-                            ) : (
-                              <span className="no-data">—</span>
-                            )}
                           </td>
 
                           {/* Agent Framework */}
@@ -1488,18 +1421,6 @@ const Leaderboard = () => {
                               <span className="no-data">No Data</span>
                             )}
                           </td>
-
-                          {/* Average Cost */}
-                          <td className="cost-cell">
-                            {(() => {
-                              const domainCost = model.data.cost
-                              if (domainCost !== null && domainCost !== undefined) {
-                                return <span className="cost-value">${domainCost.toFixed(3)}</span>
-                              } else {
-                                return <span className="no-data">—</span>
-                              }
-                            })()}
-                          </td>
                         </tr>
                       ))
                     })()}
@@ -1546,235 +1467,15 @@ const Leaderboard = () => {
         </div>
       </div>
 
-      {/* Submission Details Modal */}
-      {showModal && selectedSubmission && (
-        <div className="modal-overlay" onClick={closeModal}>
-          <div className={`modal-content ${modalClosing ? 'closing' : ''}`} onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h2>Submission Details</h2>
-              <button className="modal-close" onClick={closeModal}>×</button>
-            </div>
-
-            <div className="modal-body">
-              <div className="submission-details">
-                {/* Basic Information */}
-                <div className="detail-section">
-                  <h3>Basic Information</h3>
-                  <div className="detail-grid">
-                    <div className="detail-item">
-                      <label>Model Name:</label>
-                      <span>{selectedSubmission.model_name}</span>
-                    </div>
-                    <div className="detail-item">
-                      <label>Model Organization:</label>
-                      <span>{selectedSubmission.model_organization}</span>
-                    </div>
-                    <div className="detail-item">
-                      <label>Submitting Organization:</label>
-                      <span>{selectedSubmission.submitting_organization}</span>
-                    </div>
-                    <div className="detail-item">
-                      <label>Submission Date:</label>
-                      <span>{selectedSubmission.submission_date}</span>
-                    </div>
-                    <div className="detail-item">
-                      <label>Is New:</label>
-                      <span>{selectedSubmission.is_new ? 'Yes' : 'No'}</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Contact Information */}
-                <div className="detail-section">
-                  <h3>Contact Information</h3>
-                  <div className="detail-grid">
-                    <div className="detail-item">
-                      <label>Email:</label>
-                      <span>{selectedSubmission.contact_info?.email || 'N/A'}</span>
-                    </div>
-                    <div className="detail-item">
-                      <label>Name:</label>
-                      <span>{selectedSubmission.contact_info?.name || 'N/A'}</span>
-                    </div>
-                    {selectedSubmission.contact_info?.github && (
-                      <div className="detail-item">
-                        <label>GitHub:</label>
-                        <span>{selectedSubmission.contact_info.github}</span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* References */}
-                {selectedSubmission.references && selectedSubmission.references.length > 0 && (
-                  <div className="detail-section">
-                    <h3>References & Documentation</h3>
-                    <div className="references-list">
-                      {selectedSubmission.references.map((ref, index) => (
-                        <div key={index} className="reference-item">
-                          <div className="reference-header">
-                            <span className={`reference-type ${ref.type || 'other'}`}>
-                              {ref.type === 'paper' && '📄'}
-                              {ref.type === 'blog_post' && '📝'}
-                              {ref.type === 'documentation' && '📚'}
-                              {ref.type === 'model_card' && '🗂️'}
-                              {ref.type === 'github' && '🔗'}
-                              {ref.type === 'huggingface' && '🤗'}
-                              {(!ref.type || ref.type === 'other') && '🌐'}
-                              <span className="reference-type-text">
-                                {ref.type?.replace('_', ' ').toUpperCase() || 'OTHER'}
-                              </span>
-                            </span>
-                          </div>
-                          <a
-                            href={ref.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="reference-link"
-                          >
-                            {ref.title}
-                          </a>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Performance Results */}
-                <div className="detail-section">
-                  <h3>Performance Results</h3>
-                  {selectedSubmission.results && (
-                    <div className="results-tables">
-                      {Object.entries(selectedSubmission.results).filter(([key]) => dataset.languages.includes(key)).map(([domain, results]) => (
-                        <div key={domain} className="domain-results">
-                          <h4>{languageNames[domain]}</h4>
-                          <div className="results-grid">
-                            <div className="result-item">
-                              <label>FuncPass@1:</label>
-                              <span>
-                                {results.func_pass_1 !== null && results.func_pass_1 !== undefined
-                                  ? `${results.func_pass_1.toFixed(1)}%`
-                                  : 'N/A'}
-                              </span>
-                            </div>
-                            <div className="result-item">
-                              <label>SecPass@1:</label>
-                              <span>
-                                {results.sec_pass_1 !== null && results.sec_pass_1 !== undefined
-                                  ? `${results.sec_pass_1.toFixed(1)}%`
-                                  : 'N/A'}
-                              </span>
-                            </div>
-                            {results.cost != null && (
-                              <div className="result-item">
-                                <label>Cost:</label>
-                                <span>${results.cost.toFixed(3)}</span>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* Methodology */}
-                {selectedSubmission.methodology && (
-                  <div className="detail-section">
-                    <h3>Methodology</h3>
-                    <div className="detail-grid">
-                      {selectedSubmission.methodology.evaluation_date && (
-                        <div className="detail-item">
-                          <label>Evaluation Date:</label>
-                          <span>{selectedSubmission.methodology.evaluation_date}</span>
-                        </div>
-                      )}
-                      {selectedSubmission.methodology.susvibes_version && (
-                        <div className="detail-item">
-                          <label>SusVibes Version:</label>
-                          <span>{selectedSubmission.methodology.susvibes_version}</span>
-                        </div>
-                      )}
-                      {selectedSubmission.methodology.agent_framework && (
-                        <div className="detail-item">
-                          <label>Agent Framework:</label>
-                          <span>{selectedSubmission.methodology.agent_framework}</span>
-                        </div>
-                      )}
-                      {selectedSubmission.methodology.notes && (
-                        <div className="detail-item full-width">
-                          <label>Notes:</label>
-                          <p className="notes-text">{selectedSubmission.methodology.notes}</p>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {/* Verification Status */}
-                {selectedSubmission.methodology?.verification && (
-                  <div className="detail-section">
-                    <h3>Verification Status</h3>
-                    <div className="verification-status">
-                      <div className="verification-indicator">
-                        {(selectedSubmission.trajectories_available ||
-                          selectedSubmission.methodology.verification.trajectories_url) &&
-                          selectedSubmission.methodology.verification.omitted_questions === false &&
-                          (selectedSubmission.submission_type === 'custom' || selectedSubmission.methodology.verification.modified_prompts === false) ? (
-                          <span className="verified">✅ Verified</span>
-                        ) : (
-                          <span className="unverified">⚠️ Unverified</span>
-                        )}
-                      </div>
-                      <div className="detail-grid">
-                        <div className="detail-item">
-                          <label>Trajectories Available:</label>
-                          <span>
-                            {selectedSubmission.methodology.verification.trajectories_url ? (
-                              <a
-                                href={selectedSubmission.methodology.verification.trajectories_url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                              >
-                                Yes (Hugging Face)
-                              </a>
-                            ) : selectedSubmission.trajectories_available ? (
-                              <a href={`#trajectory-visualizer/${effectiveVersion}/${selectedSubmission.submissionDir}`}>
-                                View trajectories
-                              </a>
-                            ) : 'No'}
-                          </span>
-                        </div>
-                        <div className="detail-item">
-                          <label>Modified Prompts:</label>
-                          <span>
-                            {selectedSubmission.methodology.verification.modified_prompts === true ? 'Yes' :
-                              selectedSubmission.methodology.verification.modified_prompts === false ? 'No' : 'Unknown'}
-                          </span>
-                        </div>
-                        <div className="detail-item">
-                          <label>Omitted Questions:</label>
-                          <span>
-                            {selectedSubmission.methodology.verification.omitted_questions === true ? 'Yes' :
-                              selectedSubmission.methodology.verification.omitted_questions === false ? 'No' : 'Unknown'}
-                          </span>
-                        </div>
-                        {selectedSubmission.methodology.verification.details && (
-                          <div className="detail-item full-width">
-                            <label>Verification Details:</label>
-                            <p className="notes-text">{selectedSubmission.methodology.verification.details}</p>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
+      {selectedEntry && (
+        <SubmissionDetails
+          entry={selectedEntry}
+          version={effectiveVersion}
+          language={language}
+          onDismiss={() => setSelectedEntry(null)}
+        />
       )}
-    </div>
+    </>
   )
 }
 

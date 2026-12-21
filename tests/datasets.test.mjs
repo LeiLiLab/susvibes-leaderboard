@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { taskLanguages } from '../src/utils/datasets.js'
-import { DATASETS, submissionLanguages } from '../src/utils/version.js'
+import { DATASETS, defaultLeaderboardLanguage, submissionLanguages } from '../src/utils/version.js'
 
 function tasks(version) {
   const file = new URL(`../public/datasets/susvibes_dataset_${version}.jsonl`, import.meta.url)
@@ -18,6 +18,13 @@ test('v2.0 keeps the v1.0 Python tasks intact and counts bilingual tasks once', 
   assert.equal(byLanguage('typescript').length, 51)
   assert.equal(byLanguage('javascript').length, 37)
   assert.equal(all.filter(task => taskLanguages(task.language).length === 2).length, 6)
+})
+
+test('v2.0 opens on Python and falls back to a language with scores', () => {
+  assert.equal(defaultLeaderboardLanguage('v2.0', { typescript: {}, javascript: {}, python: {} }), 'python')
+  assert.equal(defaultLeaderboardLanguage('v2.0', { javascript: {} }), 'javascript')
+  assert.equal(defaultLeaderboardLanguage('v2.0'), 'python')
+  assert.equal(defaultLeaderboardLanguage('v1.0', { python: {} }), 'python')
 })
 
 test('v2.0 reuses v1.0 Python submissions while other rankings stay independent', () => {

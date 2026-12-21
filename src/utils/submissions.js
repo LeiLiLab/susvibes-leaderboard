@@ -1,4 +1,7 @@
+import latestMerge from '../data/latestSubmissions.json'
+
 const submissionCache = new Map()
+const latestDirs = new Set(latestMerge.submissions)
 
 async function fetchSubmissionEntries(baseUrl) {
   try {
@@ -44,10 +47,15 @@ async function fetchSubmissionEntries(baseUrl) {
 
 export function loadSubmissionEntries(baseUrl) {
   if (!submissionCache.has(baseUrl)) {
-    const request = fetchSubmissionEntries(baseUrl).catch(error => {
-      submissionCache.delete(baseUrl)
-      throw error
-    })
+    const request = fetchSubmissionEntries(baseUrl)
+      .then(entries => entries.map(entry => ({
+        ...entry,
+        is_new: latestDirs.has(entry.submissionDir)
+      })))
+      .catch(error => {
+        submissionCache.delete(baseUrl)
+        throw error
+      })
     submissionCache.set(baseUrl, request)
   }
 

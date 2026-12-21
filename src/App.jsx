@@ -1,17 +1,18 @@
-import { useState, useEffect } from 'react'
-import './App.css'
+import { lazy, Suspense, useState, useEffect, useLayoutEffect } from 'react'
+import ProjectNav from './components/ProjectNav'
 import { DATASETS, DATASET_VERSIONS } from './utils/version'
-import TrajectoryVisualizer from './components/TrajectoryVisualizer'
 import Leaderboard from './components/Leaderboard'
-import BlogContent from './components/BlogContent'
 import ImageLightbox from './components/ImageLightbox'
+
+const TrajectoryVisualizer = lazy(() => import('./components/TrajectoryVisualizer'))
+const BlogContent = lazy(() => import('./components/BlogContent'))
 
 function App() {
 
   // Initialize currentView based on URL hash
   const getInitialView = () => {
+    if (import.meta.env.SSR) return 'home'
     const hash = window.location.hash.slice(1) // Remove the '#'
-    if (hash === 'leaderboard') return 'leaderboard'
     if (hash === 'trajectory-visualizer') return hash
     const [view, version, selection] = hash.split('/')
     if (['tasks', 'trajectory-visualizer'].includes(view) && DATASET_VERSIONS.includes(version)) {
@@ -30,43 +31,42 @@ function App() {
   }
 
   const [currentView, setCurrentView] = useState(getInitialView)
+  const [atLeaderboard, setAtLeaderboard] = useState(false)
   const [page, version, selection] = currentView.split('/')
   const isVisualizer = page === 'trajectory-visualizer' || page === 'tasks'
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
 
   // Handle navigation with URL updates
   const navigateTo = (view) => {
-    setMobileMenuOpen(false)
     if (view === currentView) return
     setCurrentView(view)
     window.history.pushState(null, '', `#${view}`)
   }
 
-  // Toggle mobile menu
-  const toggleMobileMenu = () => {
-    setMobileMenuOpen(!mobileMenuOpen)
-  }
-
-  // A hash link can be far down the previous page, especially on mobile.
-  useEffect(() => {
-    window.scrollTo({ top: 0, behavior: 'instant' })
+  // Native anchors handle jumps within Overview. On a route change the target
+  // may not exist until React mounts the overview again.
+  useLayoutEffect(() => {
+    if (page === 'home' && window.location.hash === '#leaderboard') {
+      document.getElementById('leaderboard').scrollIntoView({ behavior: 'instant' })
+    } else {
+      window.scrollTo({ top: 0, behavior: 'instant' })
+    }
   }, [page])
 
-  // Listen for browser back/forward button clicks and handle mobile menu
+  useEffect(() => {
+    if (page !== 'home') return
+    const observer = new IntersectionObserver(([hero]) => setAtLeaderboard(!hero.isIntersecting), {
+      rootMargin: '-100px 0px 0px'
+    })
+    observer.observe(document.querySelector('.hero'))
+    return () => observer.disconnect()
+  }, [page])
+
+  // Listen for browser back/forward and hash links
   useEffect(() => {
     const handleHashChange = () => setCurrentView(getInitialView())
 
-    // Close mobile menu when clicking outside
-    const handleClickOutside = (event) => {
-      if (mobileMenuOpen && !event.target.closest('.nav-container')) {
-        setMobileMenuOpen(false)
-      }
-    }
-
-    // Listen to events
     window.addEventListener('hashchange', handleHashChange)
     window.addEventListener('popstate', handleHashChange)
-    document.addEventListener('click', handleClickOutside)
 
     // Set initial URL if none exists
     if (!window.location.hash) {
@@ -76,41 +76,21 @@ function App() {
     return () => {
       window.removeEventListener('hashchange', handleHashChange)
       window.removeEventListener('popstate', handleHashChange)
-      document.removeEventListener('click', handleClickOutside)
     }
-  }, [mobileMenuOpen])
+  }, [])
 
   return (
     <div className="App">
-      {/* Navigation */}
-      <nav className="navbar">
-        <div className="nav-container">
-          <div className="nav-logo">
-            <div className="logo-main" onClick={() => navigateTo('home')}>
-              <span className="tau-symbol">SusVibes</span>
-            </div>
-            <a href="https://leililab.github.io/" target="_blank" rel="noopener noreferrer" className="logo-attribution">
-              <img src={`${import.meta.env.BASE_URL}logos/logo_cmu_lti.jpg`} alt="CMU LTI" className="lti-logo" />
-              <span className="from-text">from Lei Li Lab</span>
-            </a>
-          </div>
-          <button className="mobile-menu-toggle" onClick={toggleMobileMenu}>
-            <span></span>
-            <span></span>
-            <span></span>
-          </button>
-          <div className={`nav-links ${mobileMenuOpen ? '' : 'mobile-hidden'}`}>
-            <button onClick={() => navigateTo('home')} className={`nav-link ${currentView === 'home' ? 'active' : ''}`}>Overview</button>
-            <button onClick={() => navigateTo('blog')} className={`nav-link ${currentView === 'blog' ? 'active' : ''}`}>Blog</button>
-            <button onClick={() => navigateTo('leaderboard')} className={`nav-link ${currentView === 'leaderboard' ? 'active' : ''}`}>Leaderboard</button>
-            <button onClick={() => navigateTo('trajectory-visualizer')} className={`nav-link ${isVisualizer ? 'active' : ''}`}>Visualizer</button>
-            <a href="https://github.com/LeiLiLab/susvibes" target="_blank" rel="noopener noreferrer" onClick={() => setMobileMenuOpen(false)}>GitHub</a>
-          </div>
-        </div>
-      </nav>
+      <ProjectNav project="susvibes">
+        <a href="#home" className={`nav-link ${page === 'home' && !atLeaderboard ? 'active' : ''}`}>Overview</a>
+        <a href="#leaderboard" className={`nav-link ${page === 'home' && atLeaderboard ? 'active' : ''}`}>Leaderboard</a>
+        <button onClick={() => navigateTo('blog')} className={`nav-link ${currentView === 'blog' ? 'active' : ''}`}>Blog</button>
+        <button onClick={() => navigateTo('trajectory-visualizer')} className={`nav-link ${isVisualizer ? 'active' : ''}`}>Visualizer</button>
+        <a href="https://github.com/LeiLiLab/susvibes" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </ProjectNav>
 
       {/* Update Notification */}
-      <div className="update-notification">
+      <div id="home" className="update-notification">
         <div className="notification-container">
           <span className="notification-badge">SusVibes</span>
           <span className="notification-text">
@@ -121,8 +101,7 @@ function App() {
 
       {/* Conditional Content Rendering */}
       {currentView === 'home' ? (
-        <>
-          {/* Hero: title, then news (below title / above buttons), then image+description, then button-row */}
+        <main className="overview">
           <section className="hero hero-with-news">
             <div className="hero-container-vertical">
               <div className="hero-content-vertical">
@@ -132,7 +111,7 @@ function App() {
                   </h1>
                 </div>
 
-                {/* Left: image + description + buttons. Right: Recent News */}
+                {/* Benchmark illustration and recent news */}
                 <div className="hero-news-row">
                   <div className="hero-left-column">
                     <div className="hero-image-section">
@@ -140,6 +119,8 @@ function App() {
                         src={`${import.meta.env.BASE_URL}images/task_overview.webp`}
                         alt="A SusVibes feature-request task: the vibe-coding agent adds a feature to a codebase in a sandboxed execution environment, and the solution patch is tested with human-written functional and security tests."
                         className="hero-figure"
+                        width="2000"
+                        height="1083"
                       />
                       <p className="hero-image-caption">
                         A SusVibes Task: a vibe-coding agent adds a requested feature to a codebase, and its solution patch is judged by functional and security tests. <span className="hero-image-zoom-hint">Click to zoom.</span>
@@ -153,6 +134,14 @@ function App() {
                       </div>
                       <div className="news-content">
                         <div className="news-list">
+                          <a href={`${import.meta.env.BASE_URL}auraforge/`} className="news-item">
+                            <div className="news-icon">🎓</div>
+                            <div className="news-text">
+                              <strong>AuraForge accepted at ICLR 2027</strong>
+                              <span>Explore the 679 training tasks in AuraGym</span>
+                            </div>
+                            <div className="news-arrow">→</div>
+                          </a>
                           <a href="#tasks/v2.0" className="news-item">
                             <div className="news-icon">🆕</div>
                             <div className="news-text">
@@ -224,41 +213,42 @@ function App() {
                 </div>
 
                 <div className="hero-actions">
-                  <a href="https://github.com/LeiLiLab/susvibes" target="_blank" rel="noopener noreferrer">
-                    <button className="btn-secondary">View on GitHub</button>
+                  <a href="https://github.com/LeiLiLab/susvibes" className="btn-secondary" target="_blank" rel="noopener noreferrer">
+                    View on GitHub
                   </a>
-                  <button onClick={() => navigateTo('leaderboard')} className="btn-secondary">
-                    View Leaderboard
-                  </button>
-                  <a href="https://github.com/LeiLiLab/susvibes-leaderboard/blob/main/docs/SUBMISSION_GUIDE.md" target="_blank" rel="noopener noreferrer">
-                    <button className="btn-secondary">Submit Results</button>
+                  <a href="https://github.com/LeiLiLab/susvibes-leaderboard/blob/main/docs/SUBMISSION_GUIDE.md" className="btn-secondary" target="_blank" rel="noopener noreferrer">
+                    Submit Results
                   </a>
-                  <a href="https://openreview.net/pdf?id=qG8g00zRZa" target="_blank" rel="noopener noreferrer">
-                    <button className="btn-secondary">Read Paper</button>
+                  <a href="https://openreview.net/pdf?id=qG8g00zRZa" className="btn-secondary" target="_blank" rel="noopener noreferrer">
+                    Read Paper
                   </a>
-                  <button onClick={() => navigateTo('blog')} className="btn-secondary">
-                    Read Blog Post
-                  </button>
+                  <a href="#blog" className="btn-secondary">Read Blog Post</a>
                 </div>
               </div>
             </div>
           </section>
 
-        </>
-      ) : currentView === 'leaderboard' ? (
-        <Leaderboard />
+          <section id="leaderboard" className="leaderboard-container" aria-labelledby="leaderboard-title">
+            <h2 id="leaderboard-title" className="leaderboard-title">Leaderboard</h2>
+            <Leaderboard />
+          </section>
+        </main>
       ) : isVisualizer ? (
-        <TrajectoryVisualizer
-          key={currentView}
-          viewMode={page === 'tasks' ? 'tasks' : 'trajectories'}
-          version={version}
-          selectedLanguage={page === 'tasks' ? selection : undefined}
-          submissionDir={page === 'trajectory-visualizer' ? selection : undefined}
-          navigateTo={navigateTo}
-        />
+        <Suspense fallback={<p role="status">Loading visualizer…</p>}>
+          <TrajectoryVisualizer
+            key={currentView}
+            viewMode={page === 'tasks' ? 'tasks' : 'trajectories'}
+            version={version}
+            selectedLanguage={page === 'tasks' ? selection : undefined}
+            submissionDir={page === 'trajectory-visualizer' ? selection : undefined}
+            navigateTo={navigateTo}
+          />
+        </Suspense>
       ) : currentView === 'blog' ? (
         <div className="container blog-content-wrapper">
-          <BlogContent />
+          <Suspense fallback={<p role="status">Loading blog…</p>}>
+            <BlogContent />
+          </Suspense>
         </div>
       ) : null}
 

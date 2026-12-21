@@ -2,11 +2,11 @@ import { useState, useEffect, useMemo, useRef } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkBreaks from 'remark-breaks'
 import remarkGfm from 'remark-gfm'
+import './DomainBadge.css'
 import './TrajectoryVisualizer.css'
 import PillSelect from './PillSelect'
 import VersionInfo from './VersionInfo'
 import { DATASETS, DATASET_VERSIONS, submissionLanguages } from '../utils/version'
-import { getLatestSubmissionDate } from '../utils/submissionDate'
 import {
   languageNames, loadDatasetMetadata, loadFullDataset, taskLanguageLabel, taskLanguages
 } from '../utils/datasets'
@@ -244,14 +244,8 @@ const TrajectoryVisualizer = ({ viewMode, version, selectedLanguage = null, subm
         hasTrajectories: submission.trajectories_available === true
       }))
       
-      const latestSubmissionDate = getLatestSubmissionDate(loadedSubmissions)
-      const normalizedSubmissions = loadedSubmissions.map(submission => ({
-        ...submission,
-        is_new: submission.submission_date === latestSubmissionDate
-      }))
-
       // Sort submissions: new first, then those with trajectories, then alphabetically
-      const sortedSubmissions = normalizedSubmissions.sort((a, b) => {
+      const sortedSubmissions = loadedSubmissions.sort((a, b) => {
         // New submissions come first
         if (a.is_new !== b.is_new) {
           return (b.is_new ? 1 : 0) - (a.is_new ? 1 : 0)
